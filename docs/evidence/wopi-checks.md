@@ -1,0 +1,47 @@
+# WOPI checks
+
+Issue #4. What `make test` checks, what it does not, and the runs so far.
+
+## What runs
+
+`make test` (`scripts/test.sh`) fails on any failed check and exits non-zero.
+
+1. **The Drive's own WOPI tests**, from the `superit-drive` checkout at `DRIVE_DIR`: `go test -run 'TestOfficeEditing|TestDiscovery' ./internal/server ./internal/office`. These are the existing in-process contract tests: CheckFileInfo, GetFile and PutFile with tokens; viewer, editor and removed-member access; an expired token and a token for another file; the conflict answer `1010`; the WOPI routes absent from the members' listener; discovery parsing. They use a fixed discovery and talk to no editor.
+2. **The candidate against the published Drive image**, on one fresh Docker network:
+   - `office`, the candidate, configured with the environment the Superit daemon gives `superit-office-1` (`aliasgroup1=http://drive:8081`, `server_name`, `DONT_GEN_SSL_CERT`, the same `extra_params`)
+   - `drive`, the Drive release (`DRIVE_IMAGE`, default `ghcr.io/neonjelly-co/superit-drive:0.6.0`), with `DRIVE_WOPI_LISTEN=:8081` and `DRIVE_WOPI_ADDRESS=http://drive:8081`
+   - `storage`, the Drive's stand-in WebDAV server from `test/webdav`
+
+   `test/wopi_check.py` then:
+   - reads the candidate's discovery and requires `edit` for `docx xlsx pptx odt ods odp csv`
+   - waits until the Drive has read that discovery
+   - uploads a disposable blank document as a member, and opens it through the Drive's `/office` endpoint
+   - checks that the WOPISrc names the private address
+   - speaks the editor's websocket protocol: load (CheckFileInfo, GetFile), type a random marker, save (PutFile)
+   - downloads the file through the Drive and requires the marker in `word/document.xml`
+   - checks that a member without access gets no editor token
+   - checks that the Drive publishes 8080 only, never the WOPI listener
+
+The run's record goes to `.work/test/<run>/`: `summary.json` (candidate image ID and platform, Drive digest and checkout, result), `wopi-check.json`, `discovery.xml`, and both containers' logs with `access_token` values redacted. The check never prints tokens or the header secret. The only document content is the generated marker.
+
+### Selecting the local candidate
+
+`make test` checks the last local candidate for `PLATFORM` (`.work/candidate-<platform>.env`, written by `make build`). `IMAGE=<image> make test` checks any local image. This leaves the published defaults of Drive and the Superit daemon untouched. In a Drive Compose setup, replace `image: collabora/code:26.04.6.2.1` with the candidate tag on the local machine only. Do not commit that change before the image is published (issue #9).
+
+## Coverage gaps (reported, not filled, as #4 asks)
+
+- **No browser.** Rendering, the interface, collaborative editing between two people, and a browser save and reopen are not tested. The websocket client stands in for the browser's protocol only.
+- **TLS termination differs.** Production runs `ssl.termination=true` behind Caddy with an `https` `server_name`. The check runs plain http. The WOPI calls themselves are identical.
+- **Only `.docx` is round-tripped.** The other six kinds are checked through discovery only.
+- **Conflict handling against a real editor** (`1010` when the storage changed meanwhile) is covered only by the Drive's in-process test, not with the candidate.
+- **Isolation of the callback network** is checked as "not published to the host". The network is an ordinary Compose-style network, not `--internal`, as in production.
+
+## Runs
+
+| When (UTC) | Candidate | Platform | Host | Command | Result |
+| --- | --- | --- | --- | --- | --- |
+| 2026-12-16 15:06 | `collabora/code:26.04.6.2.1`, image `sha256:0bc5c1beb364…` (the baseline, not a candidate) | linux/arm64, native | `ghcr.io/neonjelly-co/superit-drive@sha256:63ddf0bc00ad…`; Drive checkout `f422c39b2eda` for its unit tests | `IMAGE=collabora/code:26.04.6.2.1 PLATFORM=linux/arm64 make test` | **pass**, all 15 checks |
+| 2026-12-16 15:07 | `superit-drive-test-webdav` (deliberately not an editor) | linux/arm64 | same | `IMAGE=superit-drive-test-webdav PLATFORM=linux/arm64 scripts/test.sh` | **fail**, exit 1 (shows that failures propagate) |
+| — | Unbranded source-built candidate | linux/amd64 | — | `make build BRANDING=none && make test` | **not run**: no candidate exists yet (see `build-status.md`) |
+
+The baseline run proves the harness and the host contract before any change to the product. The unbranded candidate has to pass the same command before branding is accepted (#4), and the branded one again afterwards (#5).
