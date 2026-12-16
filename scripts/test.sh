@@ -52,14 +52,17 @@ log "candidate $IMAGE ($image_platform, ${image_id:7:12})"
 log "host      $drive_digest"
 
 failed=0
+drive_unit=skipped
 
 # --- The Drive's own WOPI tests (in-process, no Office): the existing contract, run from the Drive checkout -------
 if command -v go >/dev/null 2>&1 && [ -f "$DRIVE_DIR/go.mod" ]; then
   log "Drive's WOPI unit tests (superit-drive ${drive_rev:0:10})"
   if (cd "$DRIVE_DIR" && go test -count=1 -run 'TestOfficeEditing|TestDiscovery' ./internal/server ./internal/office) >"$report_dir/drive-unit.log" 2>&1; then
     echo "  PASS  go test -run 'TestOfficeEditing|TestDiscovery' ./internal/server ./internal/office"
+    drive_unit=pass
   else
     echo "  FAIL  Drive's WOPI unit tests; see ${report_dir#$ROOT/}/drive-unit.log"
+    drive_unit=fail
     failed=1
   fi
 else
@@ -138,9 +141,10 @@ done
 result=pass
 [ "$failed" = 0 ] || result=fail
 jq -n --arg image "$IMAGE" --arg id "$image_id" --arg platform "$image_platform" \
-  --arg drive "$drive_digest" --arg drive_rev "$drive_rev" --arg result "$result" \
+  --arg drive "$drive_digest" --arg drive_rev "$drive_rev" --arg drive_unit "$drive_unit" --arg result "$result" \
   --arg when "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-  '{when: $when, candidate: {image: $image, id: $id, platform: $platform}, host: {image: $drive, checkout: $drive_rev}, result: $result}' \
+  '{when: $when, candidate: {image: $image, id: $id, platform: $platform},
+    host: {image: $drive, checkout: $drive_rev, unit_tests: $drive_unit}, result: $result}' \
   >"$report_dir/summary.json"
 log "result: $result (record in ${report_dir#$ROOT/})"
 [ "$failed" = 0 ]

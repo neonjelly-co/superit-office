@@ -26,9 +26,11 @@ key="$(sed -n 's/^engine_key=//p' "$env_file")"
 engine_dir="$CACHE/engine/$PLATFORM_SLUG-${key:0:16}"
 [ -f "$engine_dir/externals.sha256" ] || die "the engine artifact $engine_dir has no externals list; rebuild the engine"
 
+dirty=false
 if [ -n "$(git -C "$ROOT" status --porcelain)" ]; then
   [ "${SIO_ALLOW_DIRTY:-}" = 1 ] || die "the checkout has uncommitted changes; the source archive must match a commit"
   warn "SIO_ALLOW_DIRTY=1: the archive's distribution/ part is HEAD, not the working tree. Not for a release."
+  dirty=true
 fi
 commit="$(git -C "$ROOT" rev-parse HEAD)"
 
@@ -42,7 +44,10 @@ archive="$src_dir/superit-office-$version-src.tar"
 stage="$WORK/source-stage"
 rm -rf "$stage" && mkdir -p "$stage/upstream" "$stage/engine-externals" "$stage/distribution"
 if [ -f "$archive" ]; then
-  log "source archive exists; checking it holds this platform's third-party tarballs"
+  log "source archive exists; checking it is of this commit and holds this platform's third-party tarballs"
+  archived="$(tar -xOf "$archive" BUILDING.md 2>/dev/null | sed -n 's|.*(distribution/, commit \([0-9a-f]\{40\}\)).*|\1|p' | head -n 1 || true)"
+  [ "$archived" = "$commit" ] ||
+    die "$(basename "$archive") holds distribution/ of commit ${archived:-unknown}, not HEAD ($commit). Remove $src_dir and run make sources for every platform."
   tar -tf "$archive" | sed -n 's|^engine-externals/||p' | grep -v '^$' | LC_ALL=C sort >"$stage/have"
   cut -d' ' -f3 "$engine_dir/externals.sha256" | LC_ALL=C sort >"$stage/need"
   missing="$(comm -13 "$stage/have" "$stage/need")"
@@ -127,10 +132,10 @@ fi
 
 # --- Manifest and checksums ------------------------------------------------------------------------------------
 jq -n --arg version "$version" --arg platform "$PLATFORM" --arg image "$image" --arg id "$image_id" \
-  --arg commit "$commit" --arg lock_sha "$(sha256_of "$LOCK")" --arg rev "$ONLINE_REV" \
+  --arg commit "$commit" --argjson dirty "$dirty" --arg lock_sha "$(sha256_of "$LOCK")" --arg rev "$ONLINE_REV" \
   --arg archive "../source/$(basename "$archive")" --arg archive_sha "$archive_sha" --arg key "$key" \
   '{version: $version, platform: $platform, image: {tag: $image, id: $id}, distribution_commit: $commit,
-    lock_sha256: $lock_sha, upstream_revision: $rev, engine_key: $key,
+    distribution_dirty: $dirty, lock_sha256: $lock_sha, upstream_revision: $rev, engine_key: $key,
     source_archive: {path: $archive, sha256: $archive_sha, contains: ["online", "engine-externals", "distribution", "BUILDING.md"]},
     evidence: ["sbom.spdx.json", "components.json", "THIRD-PARTY-NOTICES.txt"]}' >"$ev/manifest.json"
 (cd "$ev" && for f in sbom.spdx.json components.json THIRD-PARTY-NOTICES.txt manifest.json; do echo "$(sha256_of "$f")  $f"; done
