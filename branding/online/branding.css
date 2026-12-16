@@ -1,0 +1,53 @@
+/* Superit Office branding. Colours: #1F2B36 (ink) and #3CC274 (green).
+ * This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
+ * If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
+ * Image paths are relative to this file, which the server serves from /browser/<version>/.
+ */
+:root {
+	--spinner-logo: url(images/superit-logo.svg);
+	--superit-ink: #1F2B36;
+	--superit-green: #3CC274;
+}
+
+/* Loading screen */
+.leaflet-progress-spinner::before {
+	background: url(images/superit-logo.svg) no-repeat center / 78px !important;
+}
+.leaflet-progress > span,
+#document-name-input-loading-bar {
+	background: var(--superit-green) !important;
+}
+
+/* Header logo */
+.document-logo {
+	background-image: url(images/superit-logo.svg) !important;
+	background-repeat: no-repeat !important;
+	background-position: center !important;
+	background-size: 26px !important;
+}
+
+/* About dialog */
+#product-logo {
+	background-image: url(images/superit-logo.svg) !important;
+	background-size: 82px !important;
+}
+#product-name {
+	color: var(--superit-ink);
+}
+html[data-theme=dark] #product-name {
+	color: #FFFFFF;
+}
+.superit-legal {
+	display: block !important;
+	margin-top: 12px;
+	font-size: 12px;
+	line-height: 1.5;
+}
+.superit-legal p {
+	display: block !important;
+	margin: 4px 0;
+}
+.superit-legal a {
+	color: inherit;
+	text-decoration: underline;
+}

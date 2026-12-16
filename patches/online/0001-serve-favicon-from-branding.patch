@@ -1,0 +1,20 @@
+Serve the favicon from the branding
+
+The server page has no icon of its own, so a browser opening the editor directly asks for /favicon.ico,
+which coolwsd does not serve. Point it at images/favicon.svg, which the branding puts into browser/dist.
+Licence: MPL-2.0, like the file it changes.
+
+diff --git a/browser/html/cool.html.m4 b/browser/html/cool.html.m4
+index 785d27a5b..870b8c150 100644
+--- a/browser/html/cool.html.m4
++++ b/browser/html/cool.html.m4
+@@ -43,6 +43,9 @@ m4_ifelse(APP, [true],
+ [<title>MOBILEAPPNAME</title>],
+ [<title>Online Editor</title>])
+ <meta charset="utf-8">
++m4_dnl# Superit Office: the favicon comes from the branding (images/favicon.svg), served by this server.
++m4_ifelse(APP, [true], [], [<link rel="icon" type="image/svg+xml" href="%SERVICE_ROOT%/browser/%VERSION%/images/favicon.svg" />
++])m4_dnl
+ m4_dnl# coolwsd sends the Content-Security-Policy as a header with the page it serves. An app loads
+ m4_dnl# the page from a local file, so the policy is in this meta tag. It comes before every script
+ m4_dnl# and stylesheet, because a meta policy covers only what follows it.

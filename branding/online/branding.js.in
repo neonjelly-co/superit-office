@@ -1,0 +1,85 @@
+/* Superit Office branding for the Collabora Online browser client.
+ * This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
+ * If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
+ *
+ * scripts/render-branding.sh fills in the @...@ values for each build. Everything this script links to is served by
+ * this server (legal/) except the source links, which name the exact release and upstream revision.
+ */
+var brandProductName = 'Superit Office';
+var brandProductURL = 'legal/index.html';
+var brandProductFAQURL = '';
+
+(function () {
+	var VERSION = '@VERSION@';
+	var SOURCE_URL = '@SOURCE_URL@';
+	var UPSTREAM_REVISION = '@UPSTREAM_REVISION@';
+	var UPSTREAM_COMMIT_URL = 'https://gerrit.collaboraoffice.com/plugins/gitiles/online/+/' + UPSTREAM_REVISION;
+
+	function link(href, text) {
+		var a = document.createElement('a');
+		a.href = href;
+		a.target = '_blank';
+		a.rel = 'noopener';
+		a.textContent = text;
+		return a;
+	}
+
+	// The header logo: our name as its tooltip, the local legal page as its target.
+	function setLogo() {
+		var logo = document.querySelector('#document-header > a');
+		if (!logo) {
+			setTimeout(setLogo, 250);
+			return;
+		}
+		logo.setAttribute('data-cooltip', brandProductName);
+		logo.setAttribute('aria-label', brandProductName);
+		logo.setAttribute('href', brandProductURL);
+		logo.addEventListener('click', function (e) {
+			e.preventDefault();
+			window.open(brandProductURL, '_blank', 'noopener');
+		});
+	}
+
+	// The About dialog is built anew each time it opens. Add the attribution and the legal and source links to it,
+	// and point the version's git hash at the upstream revision this build was made from.
+	function decorateAbout(root) {
+		var version = root.querySelector ? root.querySelector('#coolwsd-version') : null;
+		if (!version || root.querySelector('.superit-legal')) return;
+		var hash = version.querySelector('a');
+		if (hash) {
+			hash.href = UPSTREAM_COMMIT_URL;
+			hash.textContent = UPSTREAM_REVISION.substring(0, 10);
+		}
+		var block = document.createElement('div');
+		block.className = 'superit-legal';
+		var p1 = document.createElement('p');
+		p1.textContent = 'Superit Office ' + VERSION + ' is built from Collabora Online and its LibreOffice-based core. ' +
+			'Superit maintains this distribution; it is not made or endorsed by Collabora Productivity or The Document Foundation.';
+		var p2 = document.createElement('p');
+		p2.appendChild(link('legal/index.html', 'Licences and notices'));
+		p2.appendChild(document.createTextNode(' · '));
+		p2.appendChild(link(SOURCE_URL + '/releases/tag/v' + VERSION, 'Source code of this version'));
+		p2.appendChild(document.createTextNode(' · '));
+		p2.appendChild(link(UPSTREAM_COMMIT_URL, 'Upstream revision'));
+		block.appendChild(p1);
+		block.appendChild(p2);
+		var info = version.parentNode && version.parentNode.parentNode;
+		(info || version.parentNode).appendChild(block);
+	}
+
+	function watchAbout() {
+		new MutationObserver(function (mutations) {
+			for (var i = 0; i < mutations.length; i++) {
+				var added = mutations[i].addedNodes;
+				for (var j = 0; j < added.length; j++) {
+					if (added[j].nodeType === 1) decorateAbout(added[j].closest ? (added[j].closest('#about-dialog') || added[j]) : added[j]);
+				}
+			}
+		}).observe(document.body, { childList: true, subtree: true });
+	}
+
+	window.addEventListener('load', function () {
+		setLogo();
+		watchAbout();
+	});
+})();

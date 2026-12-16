@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<!-- This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
+     If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Superit Office @VERSION@: licences and source</title>
+<link rel="icon" type="image/svg+xml" href="../images/favicon.svg">
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; color: #1F2B36; max-width: 46rem; margin: 2rem auto; padding: 0 1rem; }
+  h1 { font-size: 1.5rem; } h2 { font-size: 1.1rem; margin-top: 2rem; }
+  a { color: #1F2B36; } code { font-size: 0.9em; }
+  .mark { display: inline-block; width: 1.4em; height: 1.4em; vertical-align: -0.3em; margin-right: 0.4em; }
+</style>
+</head>
+<body>
+<h1><img class="mark" src="../images/favicon.svg" alt="">Superit Office @VERSION@</h1>
+<p>Superit Office is an independent distribution of Collabora Online and its LibreOffice-based office core, built from
+source by Superit. Collabora Productivity and The Document Foundation did not make or endorse it. Their names identify
+the projects it is derived from.</p>
+
+<h2>Source code</h2>
+<ul>
+  <li><a href="https://github.com/neonjelly-co/superit-office/releases/tag/v@VERSION@">Complete source of this version</a>: the upstream source, the third-party tarballs the build used, our patches, branding and build scripts.</li>
+  <li><a href="https://gerrit.collaboraoffice.com/plugins/gitiles/online/+/@UPSTREAM_REVISION@">Upstream revision <code>@UPSTREAM_SHORT@</code></a> of Collabora Online, with its core in <code>engine/</code>.</li>
+</ul>
+
+<h2>Licences and notices</h2>
+<ul>
+  <li><a href="NOTICE.txt">What is whose</a></li>
+  <li><a href="COPYING.txt">Collabora Online licence</a> and <a href="MPL-2.0.txt">Mozilla Public License 2.0</a> (also the licence of Superit's changes)</li>
+  <li><a href="THIRDPARTYLICENSES.txt">Licences of the browser client's third-party libraries</a></li>
+  <li><a href="core-LICENSE.html">Licences of the office core and the libraries built into it</a></li>
+  <li>Operating system packages: <code>/usr/share/doc/*/copyright</code> in the image</li>
+</ul>
+</body>
+</html>

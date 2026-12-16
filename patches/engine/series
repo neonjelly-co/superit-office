@@ -1,0 +1,2 @@
+# Applied in order by scripts/prepare.sh to engine/ (paths relative to the monorepo root, all under engine/).
+# Every change here invalidates the engine cache and costs a full engine rebuild per platform.
