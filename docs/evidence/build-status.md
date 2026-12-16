@@ -4,13 +4,13 @@
 
 | Issue | Step | State |
 | --- | --- | --- |
-| #2 | Repository layout, lock format, make targets | **Done.** `make check`, `fetch` and `prepare` run from a clean checkout with no registry login. `make release` refuses (not implemented). Hosted workflows: none |
+| #2 | Repository layout, lock format, make targets | **Done.** `make check`, `fetch` and `prepare` run from a clean checkout with no registry login. Hosted workflows: none |
 | #3 | Unbranded build from pinned sources | **Sources verified, compile not run.** The pair is resolved and locked (`source-pair.md`). Fetch verifies commit, tree, archive digest, `download.lst`, Node.js and base image manifests. The patch applies. The engine cache key moves only with engine inputs. The toolchain stage builds for linux/arm64 against the locked base image and Node.js. **Blocked on a build machine** (below) |
 | #4 | WOPI checks with Superit Drive | **Harness done and proven on the CODE baseline** (`wopi-checks.md`). Waiting for the #3 candidate |
 | #5 | Branding, external requests | **Implemented, not built.** Branding assets, the favicon patch, the legal page, the About dialog links, EULA removal and the `brandProductURL` fix are in the build. External-request review: `../compliance-exceptions.md`. Needs a built image to inspect, and the WOPI checks repeated |
 | #6 | Source archive, notices, licence checks | **Implemented.** The compliance check fails the bad fixture and the stock CODE image, and passes the good fixture (`test/compliance/run.sh`). `make sources` writes the archive, SBOM, notices, manifest and checksums. It needs a built candidate to run |
-| #7 | AMD64 and ARM64 candidates | Not started: needs #3 |
-| #8 | Publish 0.1.0 | Not started. `make release` refuses until it is implemented |
+| #7 | AMD64 and ARM64 candidates | **Tooling implemented, not run.** `make manifest` ties both candidates into `dist/<version>/release-manifest.json` and refuses missing, failed, stale or mismatched evidence (`test/release/run.sh`). Needs both candidates built as `VERSION=0.1.0` |
+| #8 | Publish 0.1.0 | **Tooling implemented, nothing published.** `make release VERSION=0.1.0` and its dry run are tested against stand-ins for Docker, GitHub and the registry (`test/release/run.sh`). Needs the release manifest of #7 |
 | #9 | Switch Drive and deployments | Not started: needs the published image |
 
 ## What blocks the compile on the current machine
@@ -33,8 +33,10 @@ Once a machine passes `make check`:
 ```
 make build BRANDING=none          # #3: unbranded candidate, linux/amd64
 make test                         # #4: WOPI checks against it
-make candidate                    # #5/#6: branded build, WOPI checks, sources, compliance
-make candidate PLATFORM=linux/arm64   # #7: same sources, second platform
+make candidate VERSION=0.1.0      # #5/#6: branded build, WOPI checks, sources, compliance
+make candidate PLATFORM=linux/arm64 VERSION=0.1.0   # #7: same sources, second platform
+make manifest VERSION=0.1.0       # #7: both platforms in one release manifest
+make release VERSION=0.1.0 DRY_RUN=1   # #8: every check, nothing published
 ```
 
 Record the image IDs, the time taken, disk and memory used, and the results here.

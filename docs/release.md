@@ -1,6 +1,6 @@
 # First release plan
 
-These are target interfaces and acceptance criteria for 0.1.0. The commands still need implementation.
+These are the interfaces and acceptance criteria for 0.1.0. Every command below is implemented. None has run against a real candidate yet: [build-status.md](evidence/build-status.md) says where 0.1.0 stands. `test/release/run.sh` exercises `make manifest` and `make release` against generated candidates and stand-ins for Docker, GitHub and the registry.
 
 ## Local workflow
 
@@ -8,7 +8,9 @@ These are target interfaces and acceptance criteria for 0.1.0. The commands stil
 | --- | --- |
 | `make build` | Validate locked inputs, apply patches and build a local image without publishing. |
 | `make test` | Run existing WOPI communication checks against the local candidate. Surface failures. |
-| `make release VERSION=0.1.0` | Explicitly publish verified artifacts and a versioned multi-platform image. Refuse an existing version. |
+| `make candidate VERSION=0.1.0` | Build, test, write the source archive and evidence, and check compliance, for one `PLATFORM`. |
+| `make manifest VERSION=0.1.0` | Tie the Linux AMD64 and ARM64 candidates together in `dist/0.1.0/release-manifest.json`. Refuse a missing, failed, stale or mismatched platform. Never publishes. |
+| `make release VERSION=0.1.0` | Explicitly publish verified artifacts and a versioned multi-platform image. Refuse an existing version. `DRY_RUN=1` runs every check and prints the publishing commands instead. |
 
 Build locally using Docker Buildx. Start with Linux AMD64, then Linux ARM64. Document the builder, disk and memory requirements actually observed during compilation and whether each architecture ran natively or under emulation. [Docker's build guide](https://docs.docker.com/build/building/multi-platform/) explains the trade-offs. Keep hosted runners, scheduled updates and automatic publication out of the first release.
 
@@ -29,8 +31,120 @@ Configure the file host with a reachable Office URL. Office serves discovery at 
 
 Integration checks cover WOPI communication only. They do not prove browser rendering, collaborative editing or a browser save and reopen. No browser suite, new memory benchmark, upgrade path or compatibility layer is part of 0.1.0. The existing Superit deployment budget stays at 1,024 MiB. This is a planning allocation, not a universal minimum.
 
+## Release candidates
+
+Build both platforms from one commit of `main`, as the version they will be released as:
+
+```sh
+make candidate PLATFORM=linux/amd64 VERSION=0.1.0
+make candidate PLATFORM=linux/arm64 VERSION=0.1.0
+make manifest VERSION=0.1.0
+```
+
+The version is part of the image: its label, the About dialog and the legal page. A candidate built as `0.0.0-candidate` cannot be released as 0.1.0. Commit nothing between the builds and the release. The release tags the commit the candidates were built from, and the source archive holds that commit. Record the results in `docs/evidence/` after the release. Otherwise, rebuild after the commit: the engine stays cached.
+
+None of this publishes or needs a registry login. Inspect a candidate with `docker image inspect superit-office:candidate-<rev>-<platform>`, its evidence in `dist/0.1.0/<platform>/`, and its check records in `.work/test/` and `.work/compliance-*.json`.
+
+`make manifest` copies each value from the record the step that produced it wrote, after checking the record against the local image store and the checkout:
+
+| In the manifest, per platform | From |
+| --- | --- |
+| Image ID, tag, architecture, size | `.work/candidate-<platform>.env` (`make build`) and the local image store |
+| Commit, lock digest, upstream revision, engine key | The candidate record, each compared with the checkout |
+| Build command, seconds, Docker, Buildx, BuildKit, builder and driver, image store, native or emulated, memory, CPUs, jobs | The candidate record |
+| Engine version, and the time and disk its compile took | `components.json`, and `.cache/engine/<platform>-<key>/build-record.env`. An engine compiled before `build.sh` wrote that record shows them as `null` |
+| SHA-256 of `manifest.json`, `sbom.spdx.json`, `components.json`, `THIRD-PARTY-NOTICES.txt`, `SHA256SUMS` | `dist/<version>/<platform>/` (`make sources`) |
+| WOPI result, run, time, host image, number of checks, the Drive's unit tests | The latest `.work/test/<run>/summary.json` of that image ID (`make test`) |
+| Compliance result, time, checks, accepted exceptions | `.work/compliance-<image id>.json` (`make compliance`) |
+
+For both platforms it records the version, commit, lock digest, upstream tag and revision, and the source archive's path, digest and size. It refuses, and writes nothing, when:
+
+- a platform has no candidate, or its record predates these fields (run `make candidate` again; the engine stays cached)
+- a candidate was built from another commit than `HEAD`, another lock, another upstream revision, a checkout with uncommitted changes, or as another version
+- the image under a candidate's tag is gone or is a different image
+- the evidence was written for another image, commit or lock, or a file no longer matches its `SHA256SUMS`
+- the latest WOPI check of the image failed, or there is none
+- the compliance checks failed, ran before the evidence last changed, or ran without the evidence, the upstream tree or the candidate's engine configuration
+- the platforms name different source archives, or the archive changed
+
+`make release` runs the same checks again (`scripts/release-manifest.sh --check`) and refuses unless the manifest is still exactly what the records say.
+
 ## Publishing
 
 The target is `ghcr.io/neonjelly-co/superit-office:0.1.0` with Git tag `v0.1.0`. Keep tags immutable and omit `latest`. Link the package to this repository, verify public visibility and publish the exact source and notices with the release. [GitHub's registry guide](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry) covers command-line pushes and first-publish visibility. Never commit registry credentials.
 
 If a check fails, stop before publishing. If publication is interrupted, inspect the remote state before resuming. Never overwrite an existing version or point consumers at a partial release.
+
+`make release VERSION=0.1.0` needs `gh` logged in, and a Docker login to `ghcr.io` with a token that may write packages (`docker login ghcr.io`). It publishes nothing until all of these hold:
+
+- `VERSION` is given, as `MAJOR.MINOR.PATCH`
+- the checkout is clean, and `HEAD` is on `origin/main` after a fetch
+- `dist/0.1.0/release-manifest.json` is current for `HEAD` and the lock, and both platforms passed (above)
+- both images carry the label `org.opencontainers.image.source=https://github.com/neonjelly-co/superit-office`, which links the package to this repository
+- there is no tag `v0.1.0` in the clone or on origin, no GitHub release `v0.1.0` (draft or published), and no image `0.1.0`, `0.1.0-linux-amd64` or `0.1.0-linux-arm64`, unless the run resumes an interrupted one (below)
+
+Then it publishes, in an order chosen so that a failure leaves as little public as possible:
+
+| Step | Visible to |
+| --- | --- |
+| 1. Stage the release files in `dist/0.1.0/release/assets`. The source archive is compressed to `.tar.xz`: as a tar it is over GitHub's 2 GiB limit per file | This machine |
+| 2. Create a draft release `v0.1.0` for the commit | Maintainers |
+| 3. Upload the source archive, both SBOMs, components lists, notices and platform manifests, the release manifest, the licence and the notice | Maintainers |
+| 4. Push each platform image as `0.1.0-linux-amd64` and `0.1.0-linux-arm64` | Maintainers on a package's first push, everyone after |
+| 5. Create the index `0.1.0` of those two manifests | As step 4 |
+| 6. Pull the index and both platform manifests and configurations with an anonymous token. Stop if that fails | |
+| 7. Write `superit-office-0.1.0-revisions.json` and `SHA256SUMS`, and upload them | Maintainers |
+| 8. Create the annotated tag `v0.1.0` and push it | Everyone |
+| 9. Publish the release, with notes that give the index digest | Everyone |
+| 10. Download every release file without credentials and compare it with the staged one | |
+
+Then it writes `dist/0.1.0/release/record.json` with the index digest and the release URL, and prints them for `docs/evidence/` and the release issue.
+
+The large uploads go to a draft first, so a failed upload leaves nothing public. Every file is attached before the release is published, which also suits GitHub's immutable releases. The tag and the release come last, after anyone can pull the image, so no release page points at an image that cannot be pulled.
+
+The release files are named `superit-office-0.1.0-src.tar.xz`, `superit-office-0.1.0-<platform>.{sbom.spdx.json,components.json,THIRD-PARTY-NOTICES.txt,manifest.json}`, `superit-office-0.1.0-release-manifest.json`, `superit-office-0.1.0-MPL-2.0.txt`, `superit-office-0.1.0-NOTICE.md`, `superit-office-0.1.0-revisions.json` and `SHA256SUMS`. The revisions file holds the source tag and commit, the upstream tag and revision, the lock digest, the base image digests, the index digest, and per platform the manifest and config digests and the candidate image ID. The source archive decompresses to the exact tar that `make sources` wrote and `make compliance` checked.
+
+### One index from two local images
+
+Each candidate is built for one platform and loaded into the local image store (`--load`). The release publishes those images, the ones the WOPI and compliance checks ran on. It does not rebuild them.
+
+`docker push` needs a tag. On ghcr.io a tag cannot be removed without deleting the manifest under it, which the index needs. So each platform is pushed under its own tag, `0.1.0-linux-amd64` and `0.1.0-linux-arm64`, and those tags stay. They are immutable like `0.1.0`. `docker buildx imagetools create` then makes the index `0.1.0` from the two pushed manifests, named by digest rather than by tag. The index carries the OCI annotations GitHub reads for multi-platform images: source, description, title, version, revision, licences and vendor.
+
+The digests are stable:
+
+- With Docker's containerd image store, the default of current Docker Desktop, an image ID is the image's manifest digest, and a push keeps it. The platform manifest in the registry has the digest of the image that was checked. With the classic store the ID is the image's config digest, and the pushed manifest's config has it. After each push `make release` checks one or the other. Failing both, the pushed image must have the candidate's layers, creation time and labels, or the run stops.
+- The index is made from those two digests and fixed annotations, with no timestamp. A later run finds it and checks that it holds exactly those two manifests.
+
+Considered and not chosen:
+
+- Rebuilding with `push-by-digest` at release time would publish a rebuild, not the checked image.
+- A private staging package, copied into the public one by `imagetools create`, would leave a second package and copy every layer between packages.
+- `crane`, `regctl`, `oras` or a local registry can push without a tag, but need another tool and a `docker save` copy of each multi-gigabyte image.
+
+### A package's first push
+
+GitHub makes a package private when it is first pushed, and the API does not make it public with a normal token. `make release` therefore checks anonymous access at step 6, before the tag and the release. On the first release it stops there with exit 4 and prints the package's settings page. Check that the package says it is connected to `neonjelly-co/superit-office` (the images' source label does that), change its visibility to Public, and run `make release VERSION=0.1.0` again. It finds the images and continues. Later versions are pushed into the public package.
+
+Whether ghcr.io answers "not found" for a tag in a package that does not exist yet depends on the login. When the registry will not say, `make release` asks the GitHub API for the package, which needs gh's `read:packages` scope (`gh auth refresh -s read:packages`). If neither answers, it refuses.
+
+### Dry run
+
+`make release VERSION=0.1.0 DRY_RUN=1` runs every check above, including the read-only queries of origin, GitHub and the registry. It stages the release files, and prints each publishing command (`gh release create`, `gh release upload`, `docker tag`, `docker push`, `docker buildx imagetools create`, `git tag`, `git push`, `gh release edit`) instead of running it. It writes no journal. Exit 0 means a real run would get past every check. Compressing the source archive takes minutes the first time; the real run reuses the staged file.
+
+### Recovery from partial publication
+
+Every step first reads what is published and skips what is there and identical. Nothing is ever overwritten, moved or deleted: no `--clobber`, no force push, no moved tag, no deleted asset or package version. A step that finds something published that differs from the candidates stops the run with exit 3.
+
+A run that started publishing keeps a journal, `dist/0.1.0/release/journal`. Its first line names the commit and the digest of the release manifest, and each publishing step adds a line. When the journal matches the checkout and the manifest, the next run resumes. Without a journal, any tag, release or image of the version is refused as an existing version. After `record.json` is written, the version is refused for good.
+
+| Situation | What to do |
+| --- | --- |
+| The run stopped: network, a failed push, Ctrl-C | Fix the cause and run `make release VERSION=0.1.0` again from the same checkout. `DRY_RUN=1` shows what is left |
+| Exit 4 at step 6: the package is private | Make it public (above) and run again |
+| Exit 4 at step 10: a release file does not download | Look at the file on the release page. Run again; it repeats only the checks |
+| The journal is lost (another clone, `dist/` cleaned), the candidates are the same | Run with `SIO_RESUME=1`. Everything published must still match the local candidates exactly |
+| An unfinished upload on the draft | `gh release delete-asset v0.1.0 <file>` on the draft, then run again |
+| Something published differs from the candidates: another image under a tag, a release for another commit, a file with another digest | Stop. Find out who published it and from what. Do not overwrite or move it. If the version cannot be completed as it is, leave it and release the next patch version |
+| The release is out, then found to be broken | Never republish a version. Release the next patch version |
+
+A draft that will not be published can be deleted by hand; it was never public. Pushed images cannot be untagged on ghcr.io, so their version number is spent.
