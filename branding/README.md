@@ -15,7 +15,7 @@ Everything here is original Superit material. No file here is derived from upstr
 
 ## Provenance and allowed use
 
-- **Mark and colours.** These come from the Superit favicon, first committed to the Superit application repository in commit `16a065f` on 30 October 2026, and identical to Superit Drive's `web/public/favicon.svg`. Superit owns them.
+- **Mark and colours.** These come from the Superit favicon, in use since 30 October 2026 and identical to Superit Drive's `web/public/favicon.svg`. Superit owns them.
 - **Licensing.** The code in this directory is MPL-2.0 (`branding.css`, `branding.js.in`, `generate.py`). The Superit name, mark and colours are trademarks, not licensed for reuse. Someone building their own distribution from this repository must replace them. That follows the same rule upstream applies to its marks.
 - **Text.** `engine/about*.svg` name "Superit Office" in the viewer's generic `sans-serif` font. They embed no font. The PNGs contain no text.
 - **Open question for legal review.** Registered trademark status of the Superit name and mark has not been recorded here. Track it with the commercial rollout review (see `docs/compliance.md`).

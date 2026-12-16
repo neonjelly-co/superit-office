@@ -78,7 +78,7 @@ cat >"$report_dir/members/members.json" <<'EOF'
  {"userId":"check-outsider","email":"outsider@example.com","displayName":"Check Outsider","role":"member","sessionVersion":1}]}
 EOF
 
-# The same settings the Superit daemon renders for superit-office-1 (superit/daemon/src/applications/office/render.ts),
+# The same settings the Superit deployment gives its Office container (aliasgroup1, server_name, extra_params),
 # except TLS: this local check speaks plain http, so ssl.termination is off and server_name is the published port.
 docker run -d --name "$run_id-office" --network "$net" --network-alias office \
   -p "127.0.0.1:$office_port:9980" \
