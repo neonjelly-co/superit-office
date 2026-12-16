@@ -12,7 +12,7 @@ How to build, check and update the distribution on a local machine. Nothing here
 | Disk for Docker: at least 60 GiB free | The engine build tree, its third-party tarballs and the build cache | `make check` warns below this |
 | Memory for Docker: at least 12 GiB | Linking the engine's merged library. With less, set `SIO_JOBS` lower | `make check` warns below this |
 | Host disk: about 10 GiB under the checkout | `.cache` (sources, engine artifacts) and `.work` (prepared trees) | `make check` warns below this |
-| Go and a `superit-drive` checkout beside this one (`DRIVE_DIR`) | `make test` runs the Drive's own WOPI tests and uses its stand-in storage | `make test` |
+| A `superit-drive` checkout with the Office code (`DRIVE_DIR`, default `../superit-drive`) | `make test` runs the Drive's own WOPI tests and uses its stand-in storage. Go on `PATH` is optional: without it the tests run in the `golang` image of the version the Drive's `go.mod` names | `make test` |
 
 The disk and memory floors are estimates, not observed figures: no engine build has completed on a Superit machine yet. Record the observed figures in `docs/evidence/` after the first full build of each platform, and adjust `MIN_DOCKER_DISK_GIB` and `MIN_DOCKER_MEM_GIB` in `scripts/check-prereqs.sh`. No registry login is read by any target except `make release`.
 

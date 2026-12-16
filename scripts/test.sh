@@ -3,7 +3,8 @@
 #
 #   IMAGE        the image to check (default: the last local candidate for PLATFORM from make build)
 #   DRIVE_IMAGE  the Drive release to check against (default below; its digest is recorded)
-#   DRIVE_DIR    a superit-drive checkout, for its stand-in WebDAV storage and its own WOPI unit tests
+#   DRIVE_DIR    a superit-drive checkout with the Office code, for its stand-in WebDAV storage and its own WOPI unit
+#                tests (default ../superit-drive). Go on PATH is optional
 #
 # What it starts, all on one fresh Docker network, all removed afterwards:
 #   office   the candidate, configured with the same environment the Superit daemon gives superit-office-1
@@ -24,6 +25,7 @@ if [ -z "${IMAGE:-}" ]; then
 fi
 docker image inspect "$IMAGE" >/dev/null 2>&1 || die "image $IMAGE is not in the local image store"
 [ -d "$DRIVE_DIR/test/webdav" ] || die "DRIVE_DIR=$DRIVE_DIR is not a superit-drive checkout"
+DRIVE_DIR="$(cd "$DRIVE_DIR" && pwd)"
 
 run_id="sio-test-$(date +%s)-$$"
 net="$run_id"
@@ -54,16 +56,35 @@ log "host      $drive_digest"
 failed=0
 
 # --- The Drive's own WOPI tests (in-process, no Office): the existing contract, run from the Drive checkout -------
-if command -v go >/dev/null 2>&1 && [ -f "$DRIVE_DIR/go.mod" ]; then
-  log "Drive's WOPI unit tests (superit-drive ${drive_rev:0:10})"
-  if (cd "$DRIVE_DIR" && go test -count=1 -run 'TestOfficeEditing|TestDiscovery' ./internal/server ./internal/office) >"$report_dir/drive-unit.log" 2>&1; then
-    echo "  PASS  go test -run 'TestOfficeEditing|TestDiscovery' ./internal/server ./internal/office"
-  else
-    echo "  FAIL  Drive's WOPI unit tests; see ${report_dir#$ROOT/}/drive-unit.log"
-    failed=1
-  fi
+# With Go on PATH they run there. Without it they run in the golang image of the version the Drive's go.mod names,
+# with the checkout mounted read-only and Go's caches in .cache/go: nothing is installed on the host. Modules come
+# from the host's module cache when it has them, otherwise from the Go proxy, checked against the Drive's go.sum.
+[ -f "$DRIVE_DIR/go.mod" ] || die "$DRIVE_DIR has no go.mod"
+go_test=(go test -count=1 -v -run 'TestOfficeEditing|TestDiscovery' ./internal/server ./internal/office)
+if command -v go >/dev/null 2>&1; then
+  go_where="go $(go env GOVERSION)"
+  go_run() { (cd "$DRIVE_DIR" && "${go_test[@]}"); }
 else
-  warn "go or $DRIVE_DIR/go.mod missing: skipping the Drive's in-process WOPI tests"
+  go_version="$(awk '$1 == "go" {print $2; exit}' "$DRIVE_DIR/go.mod")"
+  go_image="golang:$go_version-alpine"
+  go_where="$go_image (no go on PATH)"
+  host_mods="${GOMODCACHE:-${GOPATH:-$HOME/go}/pkg/mod}/cache/download"
+  go_args=(--rm -v "$DRIVE_DIR:/src:ro" -w /src -v "$CACHE/go:/cache" -e HOME=/tmp -e GOTOOLCHAIN=local
+    -e GOCACHE=/cache/build -e GOMODCACHE=/cache/mod -e GOFLAGS=-modcacherw)
+  if [ -d "$host_mods" ]; then
+    go_args+=(-v "$host_mods:/host-modules:ro" -e GOPROXY=file:///host-modules,https://proxy.golang.org)
+  fi
+  mkdir -p "$CACHE/go"
+  go_run() { docker run "${go_args[@]}" "$go_image" "${go_test[@]}"; }
+fi
+log "Drive's WOPI unit tests (superit-drive ${drive_rev:0:10}, $go_where)"
+# A package with no test of these names passes `go test` with "no tests to run": count that as a failure, so a Drive
+# checkout without the Office code (a branch from before it) cannot pass.
+if go_run >"$report_dir/drive-unit.log" 2>&1 && ! grep -q 'no tests to run' "$report_dir/drive-unit.log"; then
+  echo "  PASS  ${go_test[*]} ($(grep -c '^--- PASS' "$report_dir/drive-unit.log") tests)"
+else
+  echo "  FAIL  Drive's WOPI unit tests (does $DRIVE_DIR have the Office code?); see ${report_dir#$ROOT/}/drive-unit.log"
+  failed=1
 fi
 
 # --- The candidate against the Drive, over the network --------------------------------------------------------
@@ -138,9 +159,9 @@ done
 result=pass
 [ "$failed" = 0 ] || result=fail
 jq -n --arg image "$IMAGE" --arg id "$image_id" --arg platform "$image_platform" \
-  --arg drive "$drive_digest" --arg drive_rev "$drive_rev" --arg result "$result" \
+  --arg drive "$drive_digest" --arg drive_rev "$drive_rev" --arg go "$go_where" --arg result "$result" \
   --arg when "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-  '{when: $when, candidate: {image: $image, id: $id, platform: $platform}, host: {image: $drive, checkout: $drive_rev}, result: $result}' \
+  '{when: $when, candidate: {image: $image, id: $id, platform: $platform}, host: {image: $drive, checkout: $drive_rev, unit_tests_go: $go}, result: $result}' \
   >"$report_dir/summary.json"
 log "result: $result (record in ${report_dir#$ROOT/})"
 [ "$failed" = 0 ]
