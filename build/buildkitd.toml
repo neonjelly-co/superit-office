@@ -1,0 +1,21 @@
+# BuildKit configuration of the superit-office builder, which scripts/build.sh creates once (docker-container driver)
+# and uses for every build. The builder has its own build cache, separate from the Docker default builder's.
+#
+# Why: Docker Desktop's default builder keeps about 20 GB of build cache for every project on the machine. One engine
+# build leaves more than that: its compile layer and its ccache mount. In the default builder, garbage collection
+# would remove both soon after a build, so a failed build could no longer resume, and other projects' cache would go
+# with them.
+#
+# One rule: once the cache is larger than 150 GB, or the disk has less than 50 GB free, remove the least recently used
+# entries first, anything included.
+#
+# This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
+# If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+[worker.oci]
+  gc = true
+
+  [[worker.oci.gcpolicy]]
+    all = true
+    maxUsedSpace = "150GB"
+    minFreeSpace = "50GB"

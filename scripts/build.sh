@@ -4,6 +4,7 @@
 #
 #   BRANDING=superit  (default) Superit identity from branding/; BRANDING=none builds the unbranded candidate
 #   SIO_JOBS          parallel compile jobs (default: all CPUs Docker has)
+#   SIO_BUILDER       the Buildx builder (default superit-office, created on first use from build/buildkitd.toml)
 #
 # This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
 # If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
@@ -16,9 +17,21 @@ key_file="$WORK/engine-key-$PLATFORM_SLUG"
 key="$(cat "$key_file")"
 engine_dir="$CACHE/engine/$PLATFORM_SLUG-${key:0:16}"
 
+# A builder of our own, so that its build cache (the engine's compile layer and ccache mount, tens of GB) follows
+# build/buildkitd.toml rather than the default builder's limit, which other projects on this Docker share. Its step
+# logs are not clipped (BuildKit's default stops at 2 MiB): the engine's error is at the end of a much longer log.
+builder="${SIO_BUILDER:-superit-office}"
+if ! docker buildx inspect "$builder" >/dev/null 2>&1; then
+  log "creating the Buildx builder $builder (docker-container driver, build/buildkitd.toml)"
+  docker buildx create --name "$builder" --driver docker-container \
+    --driver-opt env.BUILDKIT_STEP_LOG_MAX_SIZE=-1 --driver-opt env.BUILDKIT_STEP_LOG_MAX_SPEED=-1 \
+    --buildkitd-config "$ROOT/build/buildkitd.toml" --bootstrap >/dev/null
+fi
+
 ubuntu_ref="$(lock .base_images.ubuntu.reference)@$(lock .base_images.ubuntu.index_digest)"
 node_url="$(lock ".sources.node.platforms[\"$PLATFORM\"].url")"
 common_args=(
+  --builder "$builder"
   --platform "$PLATFORM"
   --file "$ROOT/build/Dockerfile"
   --build-arg "UBUNTU_IMAGE=$ubuntu_ref"

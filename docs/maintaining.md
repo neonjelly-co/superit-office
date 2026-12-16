@@ -6,7 +6,7 @@ How to build, check and update the distribution on a local machine. Nothing here
 
 | Need | Why | Check |
 | --- | --- | --- |
-| Docker Engine with Buildx | All compilation happens in containers | `make check` |
+| Docker Engine with Buildx | All compilation happens in containers, in a Buildx builder of its own (below) | `make check` |
 | A builder that can **run** the target platform | Linux AMD64 natively, or with emulation. On Docker Desktop for Mac, turn on *Use Rosetta for x86_64/amd64 emulation* in *Settings > General* | `make check` runs a program for the platform and fails if it cannot |
 | `git`, `jq`, `curl`, `python3`, `tar`, `sha256sum` or `shasum` | Fetching and verifying sources, checks | `make check` |
 | Disk for Docker: at least 60 GiB free | The engine build tree, its third-party tarballs and the build cache | `make check` warns below this |
@@ -60,6 +60,10 @@ The engine (the office core in `engine/`) takes hours to compile and changes rar
 - the Dockerfile up to the line `# ---- end of engine inputs ----`
 
 Anything else, such as the browser client, the server, `patches/online`, `branding/online` or the runtime stage, leaves the key unchanged and rebuilds only the server and the image. `make prepare` prints the key. The artifact holds the installed core, its headers, the static libraries the server links, and the third-party tarballs the build used (`externals/`, listed in `externals.sha256`).
+
+### The builder
+
+`make build` uses a Buildx builder of its own, `superit-office` (docker-container driver), and creates it on first use from `build/buildkitd.toml`. Docker Desktop's default builder keeps about 20 GB of build cache for every project on the machine. One engine build leaves more than that, so in the default builder garbage collection would delete the compile layer and the ccache mount soon after a build (the first attempt here lost a fresh layer within minutes), and other projects' cache along with them. Our builder keeps up to 150 GB and leaves at least 50 GB of the disk free. Its step logs are not clipped. `docker buildx du --builder superit-office` shows its cache. `docker buildx rm superit-office` removes it with its cache; the engine artifacts in `.cache/engine` stay. `SIO_BUILDER=<name>` uses another builder.
 
 ## The source lock
 

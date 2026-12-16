@@ -44,6 +44,12 @@ docker info >/dev/null 2>&1 || die "the Docker daemon is not running"
 docker buildx version >/dev/null 2>&1 || die "Docker Buildx is missing: https://docs.docker.com/build/install-buildx/"
 echo "  engine  $(docker version --format '{{.Server.Version}} {{.Server.Os}}/{{.Server.Arch}}')"
 echo "  buildx  $(docker buildx version | cut -d' ' -f2)"
+builder="${SIO_BUILDER:-superit-office}"
+if docker buildx inspect "$builder" >/dev/null 2>&1; then
+  echo "  builder $builder, $(docker buildx inspect "$builder" | awk -F': *' '/^Status/ {print $2; exit}')"
+else
+  echo "  builder $builder, not created yet (make build creates it from build/buildkitd.toml)"
+fi
 inspect_out="$(docker buildx inspect 2>/dev/null || true)"
 builder_platforms="$(awk -F': *' '/^Platforms/ {print $2; exit}' <<<"$inspect_out")"
 case ",${builder_platforms// /}," in
