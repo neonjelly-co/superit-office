@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# Check that this machine can build Superit Office. Needs no registry login and changes nothing.
+# Exit 0: ready. Exit 1: something required is missing. Warnings do not fail the check.
+# This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
+# If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
+source "$(dirname "$0")/lib.sh"
+
+# Observed needs of one platform's engine build: see docs/maintaining.md. Below these the check warns.
+MIN_DOCKER_DISK_GIB="${MIN_DOCKER_DISK_GIB:-60}"
+MIN_DOCKER_MEM_GIB="${MIN_DOCKER_MEM_GIB:-12}"
+
+missing=0
+need() {
+  if command -v "$1" >/dev/null 2>&1; then
+    printf '  %-10s %s\n' "$1" "$(command -v "$1")"
+  else
+    printf '  %-10s MISSING (%s)\n' "$1" "$2"
+    missing=1
+  fi
+}
+
+log "Tools"
+need git "fetching the pinned sources"
+need jq "reading sources.lock.json"
+need curl "downloads"
+need python3 "the WOPI check and the compliance checks"
+need tar "source archives"
+need docker "builds and checks"
+if ! command -v sha256sum >/dev/null 2>&1 && ! command -v shasum >/dev/null 2>&1; then
+  echo "  sha256     MISSING (sha256sum or shasum)"
+  missing=1
+fi
+[ "$missing" = 0 ] || die "install the missing tools above"
+
+log "Lock file"
+jq -e '.schema == 1' "$LOCK" >/dev/null || die "sources.lock.json is not schema 1"
+echo "  online $(lock .sources.online.ref) at $ONLINE_REV"
+locked_base="$(lock .base_images.ubuntu.reference)@$(lock .base_images.ubuntu.index_digest)"
+grep -q "^ARG UBUNTU_IMAGE=$locked_base\$" "$ROOT/build/Dockerfile" ||
+  die "build/Dockerfile's UBUNTU_IMAGE default differs from the lock ($locked_base)"
+
+log "Docker"
+docker info >/dev/null 2>&1 || die "the Docker daemon is not running"
+docker buildx version >/dev/null 2>&1 || die "Docker Buildx is missing: https://docs.docker.com/build/install-buildx/"
+echo "  engine  $(docker version --format '{{.Server.Version}} {{.Server.Os}}/{{.Server.Arch}}')"
+echo "  buildx  $(docker buildx version | cut -d' ' -f2)"
+inspect_out="$(docker buildx inspect 2>/dev/null || true)"
+builder_platforms="$(awk -F': *' '/^Platforms/ {print $2; exit}' <<<"$inspect_out")"
+case ",${builder_platforms// /}," in
+  *",$PLATFORM,"* | *",$PLATFORM*,"*) ;;
+  *) die "the current buildx builder cannot build $PLATFORM (it offers: $builder_platforms)" ;;
+esac
+native="linux/$(docker version --format '{{.Server.Arch}}')"
+if [ "$native" = "$PLATFORM" ]; then
+  echo "  target  $PLATFORM, native"
+else
+  # A builder may list a platform it cannot run. Execute something for it, through Buildx as the build does.
+  if printf 'FROM %s\nRUN true\n' "$(lock .base_images.ubuntu.reference)@$(lock .base_images.ubuntu.index_digest)" |
+    docker buildx build --quiet --platform "$PLATFORM" --output type=cacheonly - >/dev/null 2>&1; then
+    echo "  target  $PLATFORM, under emulation on $native (expect a much slower engine build)"
+  else
+    die "this Docker cannot run $PLATFORM programs (no emulation for it on $native). On Docker Desktop for Mac, turn on 'Use Rosetta for x86_64/amd64 emulation' in Settings > General, or build on a $PLATFORM machine. See docs/maintaining.md."
+  fi
+fi
+
+mem_bytes="$(docker info --format '{{.MemTotal}}')"
+mem_gib=$((mem_bytes / 1024 / 1024 / 1024))
+cpus="$(docker info --format '{{.NCPU}}')"
+echo "  memory  ${mem_gib} GiB, ${cpus} CPUs available to containers"
+[ "$mem_gib" -ge "$MIN_DOCKER_MEM_GIB" ] || warn "under ${MIN_DOCKER_MEM_GIB} GiB: linking the engine may run out of memory; lower SIO_JOBS"
+
+# Free space where Docker keeps images and build cache, measured from inside a container (Docker Desktop's VM).
+ubuntu_ref="$(lock .base_images.ubuntu.reference)@$(lock .base_images.ubuntu.index_digest)"
+if docker image inspect "$ubuntu_ref" >/dev/null 2>&1; then
+  free_kib="$(docker run --rm --network none --entrypoint df "$ubuntu_ref" -Pk / | awk 'NR==2 {print $4}')"
+  free_gib=$((free_kib / 1024 / 1024))
+  echo "  disk    ${free_gib} GiB free for Docker"
+  [ "$free_gib" -ge "$MIN_DOCKER_DISK_GIB" ] || warn "under ${MIN_DOCKER_DISK_GIB} GiB free for Docker: the engine build may fill the disk"
+else
+  echo "  disk    not measured: the pinned base image is not pulled yet (make fetch pulls it)"
+fi
+
+host_free_gib="$(df -Pk "$ROOT" | awk 'NR==2 {print int($4/1024/1024)}')"
+echo "  host    ${host_free_gib} GiB free under $ROOT (sources and caches need about 10 GiB)"
+[ "$host_free_gib" -ge 10 ] || warn "under 10 GiB free on the host for .cache and .work"
+
+log "Ready to build $PLATFORM. Nothing here needs or uses a registry login."

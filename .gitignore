@@ -1,0 +1,15 @@
+# Downloads, prepared trees, build output and caches. `make clean` removes .work; `make distclean` also .cache.
+/.cache/
+/.work/
+/dist/
+
+# Secrets never belong here: registry logins live in Docker's credential store.
+.env
+*.env
+.docker/
+*.pem
+*.key
+*.token
+
+.DS_Store
+__pycache__/

@@ -1,0 +1,81 @@
+{
+  "schema": 1,
+  "upstream": {
+    "version": "26.04.6.2",
+    "tag": "cp-26.04.6-2",
+    "reference_image": "collabora/code:26.04.6.2.1",
+    "pairing": "Online and the office core are one monorepo since 26.04: the core is the engine/ directory of the same commit. See docs/evidence/source-pair.md."
+  },
+  "sources": {
+    "online": {
+      "kind": "git",
+      "origin": "https://gerrit.collaboraoffice.com/online",
+      "ref": "refs/tags/cp-26.04.6-2",
+      "revision": "38e5d6ebeb1ee2ad93ee42a32942e0cc852b6262",
+      "tree": "c0ade3135b1d716e10b5459c66135ca014a0152a",
+      "archive": {
+        "command": "git archive --format=tar --prefix=online/ <revision>",
+        "sha256": "3dc5c2e0d51922e5eaeb3e5af92d4990bb622b12ca28b04492c45bd3b14b9586"
+      },
+      "licence": "MPL-2.0 (server and browser client; bundled browser dependencies keep their own licences)",
+      "components": [
+        "wsd",
+        "kit",
+        "common",
+        "browser",
+        "browser/node_shrinkpack"
+      ]
+    },
+    "engine": {
+      "kind": "subtree",
+      "of": "online",
+      "path": "engine",
+      "licence": "MPL-2.0, parts LGPL-3.0-or-later (engine/COPYING, COPYING.MPL, COPYING.LGPL)",
+      "externals": {
+        "list": "engine/download.lst",
+        "list_sha256": "323eb5fb95b4f048d102666291bb956bf0ea5d5d5687434676504be04c76aba9",
+        "origin": "https://dev-www.libreoffice.org/src/",
+        "verification": "Each tarball is checked against its SHA-256 in download.lst by the engine's own fetch step. The tarballs a build used are listed in the engine artifact (externals.sha256)."
+      }
+    },
+    "node": {
+      "kind": "archive",
+      "version": "22.24.0",
+      "licence": "MIT (Node.js; bundled components listed in its LICENSE)",
+      "use": "build only, not shipped",
+      "platforms": {
+        "linux/amd64": {
+          "url": "https://nodejs.org/dist/v22.24.0/node-v22.24.0-linux-x64.tar.xz",
+          "sha256": "d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2"
+        },
+        "linux/arm64": {
+          "url": "https://nodejs.org/dist/v22.24.0/node-v22.24.0-linux-arm64.tar.xz",
+          "sha256": "2c80687029b236cb3db838be270e061391b6cee0bf32ac9aa303a3f15c405152"
+        }
+      }
+    }
+  },
+  "base_images": {
+    "ubuntu": {
+      "reference": "ubuntu:24.04",
+      "index_digest": "sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18",
+      "platforms": {
+        "linux/amd64": "sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a",
+        "linux/arm64": "sha256:90aa95dc2dc1c90f4757324b71c82f19bcafc69e46b22ac44fa3aeef7541a563"
+      },
+      "licence": "Ubuntu packages under their own licences; listed per platform in the SBOM"
+    }
+  },
+  "apt": {
+    "snapshot": "20261215T000000Z",
+    "note": "snapshot.ubuntu.com pins linux/amd64 only. ports.ubuntu.com (linux/arm64) has no snapshot, so arm64 packages are recorded in the SBOM, not pinned."
+  },
+  "tools": {
+    "syft": {
+      "image": "anchore/syft:v1.57.2",
+      "index_digest": "sha256:e97e20b6e6d1699c60296b66ab337941724f9bd06ac279d893eda89601fc4b2a",
+      "use": "SBOM generation (make sources), not shipped",
+      "licence": "Apache-2.0"
+    }
+  }
+}
