@@ -1,0 +1,277 @@
+#!/usr/bin/env bash
+# Drive scripts/release-manifest.sh and scripts/release.sh against generated candidates, with docker, gh and curl
+# replaced on PATH by test/release/fake.py, and origin a local bare repository. Nothing here reaches a registry,
+# GitHub or Docker: the image names end in .invalid, gh and Docker get empty configurations, and the run stops if
+# a fake is not the first docker, gh or curl on PATH.
+#
+# Each platform's candidate goes through the real build.sh, source-archive.sh and check-compliance.sh (with the
+# image build, the SBOM and the image export faked); only the WOPI run's summary is written by hand, as test.sh
+# writes it. Then it shows the manifest and the release refusing what they must refuse, a dry run, and a release
+# against the fakes that is interrupted, stopped by a private package, resumed and completed.
+#
+# This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
+# If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+src="$(cd "$here/../.." && pwd)"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+esc="$(printf '\033')"
+
+# --- Isolation -----------------------------------------------------------------------------------------------------
+export FAKE_STATE="$tmp/state" FAKE_ORIGIN="$tmp/origin.git"
+mkdir -p "$FAKE_STATE" "$tmp/bin" "$tmp/gh" "$tmp/docker"
+for t in docker gh curl; do
+  printf '#!/bin/sh\nexec python3 -I "%s" %s "$@"\n' "$here/fake.py" "$t" >"$tmp/bin/$t"
+  chmod +x "$tmp/bin/$t"
+done
+export PATH="$tmp/bin:$PATH"
+for t in docker gh curl; do
+  [ "$(command -v "$t")" = "$tmp/bin/$t" ] || { echo "error: the fake $t is not first on PATH; stopping" >&2; exit 1; }
+done
+unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN GH_HOST SIO_CACHE SIO_WORK SIO_RESUME DRY_RUN \
+  VERSION PLATFORM BRANDING IMAGE EVIDENCE SIO_ALLOW_DIRTY SIO_JOBS FAKE_FAIL FAKE_BUILD_SALT
+export GH_CONFIG_DIR="$tmp/gh" DOCKER_CONFIG="$tmp/docker"
+export SIO_IMAGE_REPO=ghcr.invalid/example-org/superit-office SIO_GITHUB_REPO=example-org/superit-office
+export FAKE_SOURCE_URL="https://github.com/$SIO_GITHUB_REPO"
+echo '{"auths": {"ghcr.invalid": {}}}' >"$DOCKER_CONFIG/config.json"
+printf '[user]\n\tname = Release Test\n\temail = release-test@example.com\n[init]\n\tdefaultBranch = main\n' >"$tmp/gitconfig"
+export GIT_CONFIG_GLOBAL="$tmp/gitconfig" GIT_CONFIG_NOSYSTEM=1
+
+# --- Helpers -------------------------------------------------------------------------------------------------------
+plain() { sed "s/$esc\[[0-9;]*m//g"; }
+section() { printf '\n== %s\n' "$*"; }
+# expect <exit code> <text the output must hold> <command...>
+expect() {
+  local want="$1" text="$2" got=0
+  shift 2
+  "$@" >"$tmp/out" 2>&1 || got=$?
+  plain <"$tmp/out" >"$tmp/out.txt"
+  if [ "$got" != "$want" ] || ! grep -qF -- "$text" "$tmp/out.txt"; then
+    printf 'FAIL: %s\n  exit %s (wanted %s); output (wanted it to hold "%s"):\n' "$*" "$got" "$want" "$text"
+    sed 's/^/    | /' "$tmp/out.txt"
+    exit 1
+  fi
+  printf '  ok   exit %s  %s\n' "$got" "$(grep -F -- "$text" "$tmp/out.txt" | head -n 1 | sed 's/^ *//' | cut -c1-140)"
+}
+in_repo() { (cd "$fx" && "$@"); }
+release() { in_repo scripts/release.sh "$@"; }
+manifest() { in_repo env VERSION=0.1.0 scripts/release-manifest.sh "$@"; }
+publishing_calls() { grep -E '^(docker (push|tag|login)|docker buildx imagetools create --tag|gh release (create|upload|edit|delete))' "$FAKE_STATE/calls.log" || true; }
+snapshot() { rm -rf "$tmp/snap" && cp -R "$FAKE_STATE" "$tmp/snap"; }
+restore() { rm -rf "$FAKE_STATE" && cp -R "$tmp/snap" "$FAKE_STATE"; }
+env_get() { sed -n "s/^$2=//p" "$fx/.work/candidate-$1.env"; }
+
+# --- A copy of this checkout as its own repository, origin a local bare one ---------------------------------------
+fx="$tmp/repo"
+mkdir -p "$fx"
+(cd "$src" && git ls-files -co --exclude-standard) | while IFS= read -r f; do [ ! -f "$src/$f" ] || echo "$f"; done >"$tmp/files"
+(cd "$src" && tar -cf - -T "$tmp/files") | tar -xf - -C "$fx"
+git -C "$fx" init -q
+git -C "$fx" add -A
+git -C "$fx" commit -q -m "release test fixture"
+git init -q --bare "$FAKE_ORIGIN"
+git -C "$fx" remote add origin "$FAKE_ORIGIN"
+git -C "$fx" push -q origin HEAD:refs/heads/main
+commit="$(git -C "$fx" rev-parse HEAD)"
+
+# --- What make fetch and make prepare would have left, and an engine artifact per platform --------------------------
+rev="$(jq -r .sources.online.revision "$fx/sources.lock.json")"
+mkdir -p "$fx/.cache/sources" "$fx/.work/tree/engine" "$fx/.work/tree/online/browser/images"
+tar -cf "$fx/.cache/sources/online-$rev.tar" -C "$fx" README.md # stands in for the upstream archive
+for slug in linux-amd64 linux-arm64; do
+  key="$(printf 'engine inputs %s' "$slug" | shasum -a 256 | cut -d' ' -f1)"
+  echo "$key" >"$fx/.work/engine-key-$slug"
+  e="$fx/.cache/engine/$slug-${key:0:16}"
+  mkdir -p "$e/externals"
+  echo "26.04.6.2" >"$e/engine-version"
+  echo "a third-party tarball" >"$e/externals/libexample-1.0.tar.gz"
+  echo "another one" >"$e/externals/fontexample-2.1.tar.xz"
+  (cd "$e/externals" && shasum -a 256 -- *) >"$e/externals.sha256"
+  printf 'export CUSTOM_BRAND_DIR=/build/engine/superit-brand\nexport OOO_VENDOR=Superit\n' >"$e/config_host.mk"
+done
+# The amd64 engine was compiled by a build.sh that records it; the arm64 one by an older one that did not.
+printf 'seconds=15120\nbuilt_at=2026-12-16T10:00:00Z\nexecution=emulated\nbuilder=fake-builder (docker)\njobs=all\nartifact_kib=4\n' \
+  >"$fx/.cache/engine/linux-amd64-$(cut -c1-16 "$fx/.work/engine-key-linux-amd64")/build-record.env"
+
+# The exported image filesystem that source-archive.sh and check-compliance.sh read (instead of docker export).
+make_rootfs() {
+  local r="$1" d="$1/usr/share/coolwsd/browser/dist" f
+  mkdir -p "$d/legal" "$r/usr/share/doc/superit-office" "$r/opt/collaboraoffice" "$r/etc/coolwsd"
+  printf '<config><host desc="example">https://cloud.example.com:443</host></config>\n' >"$r/etc/coolwsd/coolwsd.xml"
+  for f in MPL-2.0.txt NOTICE.md THIRDPARTYLICENSES; do echo "fixture $f" >"$r/usr/share/doc/superit-office/$f"; done
+  for f in index.html NOTICE.txt MPL-2.0.txt COPYING.txt THIRDPARTYLICENSES.txt core-LICENSE.html; do echo "fixture $f" >"$d/legal/$f"; done
+  for f in NOTICE CREDITS.fodt; do echo "fixture $f" >"$r/opt/collaboraoffice/$f"; done
+  echo '<html><body><p>Office core licence</p></body></html>' >"$r/opt/collaboraoffice/LICENSE.html"
+  echo "var brandProductName = 'Superit Office';" >"$d/branding.js"
+}
+
+wopi_runs=0
+# fake_wopi_run <platform> <pass|fail>: the record make test writes, without the containers it starts.
+fake_wopi_run() {
+  local slug="${1//\//-}" dir
+  wopi_runs=$((wopi_runs + 1))
+  dir="$fx/.work/test/sio-test-17660000$(printf '%02d' "$wopi_runs")-1"
+  mkdir -p "$dir"
+  jq -n --arg image "$(env_get "$slug" tag)" --arg id "$(env_get "$slug" id)" --arg platform "$1" --arg result "$2" \
+    --arg when "2026-12-16T12:$(printf '%02d' "$wopi_runs"):00Z" \
+    '{when: $when, candidate: {image: $image, id: $id, platform: $platform},
+      host: {image: "ghcr.io/neonjelly-co/superit-drive@sha256:63ddf0bc00ad4f79892a85c9548e7018d0a93f4e0b4301d5d5368e11abd4dee8",
+             checkout: "fixture", unit_tests: "pass"}, result: $result}' >"$dir/summary.json"
+  jq -n '{ok: true, checks: [range(15) | {check: "check \(.)", ok: true, detail: ""}]}' >"$dir/wopi-check.json"
+  echo "$dir"
+}
+
+# candidate <platform>: make candidate VERSION=0.1.0 for one platform (build, test, sources, compliance).
+candidate() {
+  local p="$1" slug="${1//\//-}"
+  in_repo env PLATFORM="$p" VERSION=0.1.0 scripts/build.sh >"$tmp/build.log" 2>&1 || { cat "$tmp/build.log"; exit 1; }
+  make_rootfs "$fx/.work/rootfs/$(env_get "$slug" id | cut -c8-19)"
+  fake_wopi_run "$p" pass >/dev/null
+  in_repo env PLATFORM="$p" scripts/source-archive.sh >"$tmp/sources.log" 2>&1 || { cat "$tmp/sources.log"; exit 1; }
+  in_repo env PLATFORM="$p" scripts/check-compliance.sh >"$tmp/compliance.log" 2>&1 || { cat "$tmp/compliance.log"; exit 1; }
+  echo "  $p: candidate $(env_get "$slug" id | cut -c1-19)…, WOPI pass, $(grep -c PASS "$tmp/compliance.log") compliance checks pass"
+}
+
+# ==================================================================================================================
+section "make candidate for linux/amd64 (fakes for docker build, SBOM and export; real build.sh, sources, compliance)"
+candidate linux/amd64
+echo "  candidate record: $(grep -E '^(execution|host_platform|image_store|builder|buildx|docker|command)=' "$fx/.work/candidate-linux-amd64.env" | tr '\n' ' ')"
+
+section "make manifest refuses a missing platform"
+expect 1 "linux/arm64  no candidate" manifest
+
+section "make candidate for linux/arm64"
+candidate linux/arm64
+
+section "make manifest refuses mismatched, failed and stale evidence"
+cp "$fx/.work/candidate-linux-arm64.env" "$tmp/arm64.env"
+sed -i.bak "s/^lock_sha256=.*/lock_sha256=$(printf 'another lock' | shasum -a 256 | cut -d' ' -f1)/" "$fx/.work/candidate-linux-arm64.env"
+expect 1 "built from another sources.lock.json" manifest
+cp "$tmp/arm64.env" "$fx/.work/candidate-linux-arm64.env"
+sed -i.bak "s/^online_revision=.*/online_revision=0000000000000000000000000000000000000000/" "$fx/.work/candidate-linux-arm64.env"
+expect 1 "built from upstream 0000000000000000000000000000000000000000" manifest
+cp "$tmp/arm64.env" "$fx/.work/candidate-linux-arm64.env"
+failed_run="$(fake_wopi_run linux/arm64 fail)"
+expect 1 "the latest WOPI check of" manifest
+rm -rf "$failed_run"
+notices="$fx/dist/0.1.0/linux-arm64/THIRD-PARTY-NOTICES.txt"
+cp "$notices" "$tmp/notices"
+echo "edited after make sources" >>"$notices"
+expect 1 "THIRD-PARTY-NOTICES.txt does not match SHA256SUMS" manifest
+cp "$tmp/notices" "$notices"
+arm64_tag="$(env_get linux-arm64 tag)"
+in_repo env FAKE_BUILD_SALT=rebuilt docker buildx build --platform linux/arm64 --build-arg VERSION=0.1.0 --build-arg "ONLINE_REVISION=$rev" --tag "$arm64_tag" --load . >/dev/null
+expect 1 "is now image" manifest
+docker tag "$(env_get linux-arm64 id)" "$arm64_tag"
+git -C "$fx" commit -q --allow-empty -m "a commit after the build"
+expect 1 "but the checkout is at" manifest
+git -C "$fx" reset -q --hard HEAD~1
+
+section "make manifest ties both platforms together"
+expect 0 "wrote dist/0.1.0/release-manifest.json" in_repo make -s manifest VERSION=0.1.0
+jq -r '.platforms | to_entries[] | "  \(.key): \(.value.image.id[0:19])… \(.value.build.execution) on \(.value.build.host_platform), engine \(.value.engine.this_build) (\(if .value.engine.build_seconds then "compiled in \(.value.engine.build_seconds) s" else "compile time not recorded" end)), WOPI \(.value.wopi.result) (\(.value.wopi.checks) checks), compliance \(.value.compliance.result) (\(.value.compliance.checks) checks), SBOM \(.value.evidence.sha256["sbom.spdx.json"][0:12])…"' \
+  "$fx/dist/0.1.0/release-manifest.json"
+jq -r '"  source archive \(.source_archive.path) \(.source_archive.sha256[0:12])…, commit \(.distribution.commit[0:12]), lock \(.distribution.lock_sha256[0:12])…"' "$fx/dist/0.1.0/release-manifest.json"
+expect 0 "is current" manifest --check
+
+# ==================================================================================================================
+section "make release refuses"
+expect 2 "needs an explicit version" in_repo make -s release
+expect 2 "VERSION must be MAJOR.MINOR.PATCH" release 0.1
+expect 2 "VERSION must be MAJOR.MINOR.PATCH" release v0.1.0
+touch "$fx/stray-file"
+expect 3 "uncommitted or untracked changes" release 0.1.0
+rm "$fx/stray-file"
+git -C "$fx" commit -q --allow-empty -m "not pushed"
+expect 3 "is not on origin/main" release 0.1.0
+git -C "$fx" reset -q --hard HEAD~1
+expect 3 "no dist/0.1.1/release-manifest.json" release 0.1.1
+mv "$fx/.work/candidate-linux-arm64.env" "$tmp/arm64.env"
+expect 3 "linux/arm64  no candidate" release 0.1.0
+mv "$tmp/arm64.env" "$fx/.work/candidate-linux-arm64.env"
+newer_run="$(fake_wopi_run linux/arm64 pass)"
+expect 3 "is not what the records say now" release 0.1.0
+rm -rf "$newer_run"
+
+section "make release refuses a version that exists: a tag, a release or an image"
+snapshot
+other="$(git -C "$fx" commit-tree -m "another commit" "HEAD^{tree}")"
+git -C "$fx" tag -a v0.1.0 -m "someone else's" "$other"
+git -C "$fx" push -q origin refs/tags/v0.1.0
+expect 3 "git tag v0.1.0 on origin, at $other" release 0.1.0
+git -C "$fx" push -q origin :refs/tags/v0.1.0
+git -C "$fx" tag -d v0.1.0 >/dev/null
+echo "notes" >"$tmp/notes"
+gh release create v0.1.0 -R "$SIO_GITHUB_REPO" --target "$commit" --title "0.1.0" --notes-file "$tmp/notes" >/dev/null
+expect 3 "GitHub release v0.1.0 (published" release 0.1.0
+restore
+docker tag "$(env_get linux-amd64 tag)" "$SIO_IMAGE_REPO:0.1.0"
+docker push "$SIO_IMAGE_REPO:0.1.0" >/dev/null
+expect 3 "image $SIO_IMAGE_REPO:0.1.0 (sha256:" release 0.1.0
+restore
+
+# ==================================================================================================================
+section "make release VERSION=0.1.0 DRY_RUN=1"
+: >"$FAKE_STATE/calls.log"
+expect 0 "dry run: nothing was published" in_repo make -s release VERSION=0.1.0 DRY_RUN=1
+grep -F 'DRY RUN' "$tmp/out.txt" | sed 's/^ */    /' | cut -c1-200
+[ -z "$(publishing_calls)" ] || { echo "FAIL: the dry run published:"; publishing_calls; exit 1; }
+[ -z "$(git -C "$fx" tag)" ] && [ -z "$(git --git-dir "$FAKE_ORIGIN" tag)" ] || { echo "FAIL: the dry run made a tag"; exit 1; }
+[ ! -f "$fx/dist/0.1.0/release/journal" ] || { echo "FAIL: the dry run wrote a journal"; exit 1; }
+echo "  ok   no publishing command ran, no tag, no journal"
+
+# ==================================================================================================================
+section "make release against the fakes, interrupted while creating the index"
+expect 1 "simulated failure" in_repo env FAKE_FAIL="docker buildx imagetools create" scripts/release.sh 0.1.0
+sed 's/^/    journal: /' "$fx/dist/0.1.0/release/journal" | cut -c1-150
+
+section "without its journal the interrupted release is refused as an existing version"
+mv "$fx/dist/0.1.0/release/journal" "$tmp/journal"
+expect 3 "SIO_RESUME=1 continues it" release 0.1.0
+mv "$tmp/journal" "$fx/dist/0.1.0/release/journal"
+
+section "resuming refuses an image that is not the candidate"
+snapshot
+docker tag "$(env_get linux-amd64 id)" "$SIO_IMAGE_REPO:0.1.0-linux-arm64"
+docker push "$SIO_IMAGE_REPO:0.1.0-linux-arm64" >/dev/null
+expect 3 "which is not the linux/arm64 candidate. Never overwritten" release 0.1.0
+restore
+
+section "resuming as a dry run skips what is done"
+: >"$FAKE_STATE/calls.log"
+expect 0 "is the candidate already" in_repo env DRY_RUN=1 scripts/release.sh 0.1.0
+grep -E 'DRY RUN|already' "$tmp/out.txt" | sed 's/^ */    /' | cut -c1-200
+[ -z "$(publishing_calls)" ] || { echo "FAIL: the dry run published:"; publishing_calls; exit 1; }
+
+section "resuming with the package still private stops before the tag and the release"
+expect 4 "change the visibility to Public" release 0.1.0
+grep -E 'FAIL|PASS|stopped' "$tmp/out.txt" | sed 's/^ */    /'
+[ -z "$(git --git-dir "$FAKE_ORIGIN" tag)" ] || { echo "FAIL: the tag was pushed"; exit 1; }
+[ "$(gh release view v0.1.0 -R "$SIO_GITHUB_REPO" --json isDraft | jq .isDraft)" = true ] || { echo "FAIL: the release is not a draft"; exit 1; }
+echo "  ok   no tag on origin, the release is still a draft"
+
+section "the package made public by hand; resuming completes the release"
+jq '.public = true' "$FAKE_STATE/registry.json" >"$tmp/registry.json" && mv "$tmp/registry.json" "$FAKE_STATE/registry.json"
+expect 0 "released Superit Office 0.1.0" release 0.1.0
+grep -E 'PASS|already|^  (index|digest|release|record) ' "$tmp/out.txt" | sed 's/^ */    /' | cut -c1-160
+idx="$(jq -r '.tags["ghcr.invalid/example-org/superit-office:0.1.0"]' "$FAKE_STATE/registry.json")"
+jq -e --arg idx "$idx" --arg a "$(env_get linux-amd64 id)" --arg b "$(env_get linux-arm64 id)" --arg src "$FAKE_SOURCE_URL" \
+  '.blobs[$idx] | fromjson | (.manifests | map(.digest)) == [$a, $b] and .annotations["org.opencontainers.image.source"] == $src' \
+  "$FAKE_STATE/registry.json" >/dev/null || { echo "FAIL: the index is not the two candidates"; exit 1; }
+echo "  ok   the index $idx holds exactly the two candidate image IDs, and names the source repository"
+[ "$(git --git-dir "$FAKE_ORIGIN" rev-parse 'refs/tags/v0.1.0^{commit}')" = "$commit" ] || { echo "FAIL: tag"; exit 1; }
+echo "  ok   v0.1.0 on origin is $commit"
+jq -e '.releases["example-org/superit-office"]["v0.1.0"] | (.isDraft | not) and (.assets | length) == 14' "$FAKE_STATE/github.json" >/dev/null ||
+  { echo "FAIL: the release is not published with 14 files"; exit 1; }
+echo "  ok   the release is published with 14 files"
+jq -e --arg idx "$idx" '.image.digest == $idx and (.release_url | test("/releases/tag/v0.1.0$"))' "$fx/dist/0.1.0/release/record.json" >/dev/null ||
+  { echo "FAIL: the record"; exit 1; }
+echo "  ok   dist/0.1.0/release/record.json: $(jq -c '{digest: .image.digest[0:19], release_url}' "$fx/dist/0.1.0/release/record.json")"
+! grep -q '^OVERWRITE' "$FAKE_STATE/calls.log" || { echo "FAIL: something was overwritten"; grep '^OVERWRITE' "$FAKE_STATE/calls.log"; exit 1; }
+echo "  ok   no tag, image or release file was ever overwritten"
+
+section "a released version is never published again"
+expect 3 "is released already" release 0.1.0
+
+printf '\nrelease tests: OK\n'
