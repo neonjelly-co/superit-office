@@ -23,10 +23,19 @@ ARG APT_SNAPSHOT
 ARG NODE_TARBALL
 ARG NODE_SHA256
 ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8
-# amd64 resolves packages from the dated snapshot. ports.ubuntu.com (arm64) has none; there apt falls back to the
-# live archive and the SBOM records what was installed.
-RUN apt-get update --snapshot "${APT_SNAPSHOT}" \
- && apt-get install -y --no-install-recommends \
+# amd64 resolves every package from the dated snapshot: the sources point at it and nowhere else, so a snapshot that
+# cannot be read stops the build. (`apt-get update --snapshot` did not do this: it read the snapshot's InRelease but
+# took the package lists from the live archive, and without CA certificates it skipped the snapshot silently.) The
+# base image has no CA certificates, so TLS peer verification is off for this one host. That leaves integrity where
+# Ubuntu's default plain-http sources keep it: apt checks InRelease against the archive keyring (Signed-By) and every
+# list and package against InRelease. ports.ubuntu.com (arm64) has no snapshot: the patterns do not match there, apt
+# uses the live archive and the SBOM records what was installed.
+RUN snapshot="https://snapshot.ubuntu.com/ubuntu/${APT_SNAPSHOT}/" \
+ && sed -i -e "s|http://archive.ubuntu.com/ubuntu/|$snapshot|" -e "s|http://security.ubuntu.com/ubuntu/|$snapshot|" \
+      /etc/apt/sources.list.d/ubuntu.sources \
+ && apt="apt-get -o Acquire::https::snapshot.ubuntu.com::Verify-Peer=false" \
+ && $apt update \
+ && $apt install -y --no-install-recommends \
       build-essential autoconf automake libtool pkg-config m4 gperf nasm flex bison \
       git ca-certificates curl wget zip unzip rsync xz-utils file \
       python3 python3-dev python3-lxml python3-polib python3-setuptools \
@@ -129,11 +138,19 @@ ARG ONLINE_REVISION
 ARG SOURCE_URL=https://github.com/neonjelly-co/superit-office
 ENV DEBIAN_FRONTEND=noninteractive LC_CTYPE=C.UTF-8
 # Upstream's runtime list (docker/from-source/Ubuntu), minus nano and openssh-client, which the editor does not use.
-RUN apt-get update --snapshot "${APT_SNAPSHOT}" \
- && apt-get install -y --no-install-recommends \
+# Installed from the snapshot as in the toolchain stage. The image keeps Ubuntu's own sources, so apt inside it sees
+# the live archive, as in the base image.
+RUN cp /etc/apt/sources.list.d/ubuntu.sources /tmp/ubuntu.sources \
+ && snapshot="https://snapshot.ubuntu.com/ubuntu/${APT_SNAPSHOT}/" \
+ && sed -i -e "s|http://archive.ubuntu.com/ubuntu/|$snapshot|" -e "s|http://security.ubuntu.com/ubuntu/|$snapshot|" \
+      /etc/apt/sources.list.d/ubuntu.sources \
+ && apt="apt-get -o Acquire::https::snapshot.ubuntu.com::Verify-Peer=false" \
+ && $apt update \
+ && $apt install -y --no-install-recommends \
       libpng16-16t64 fontconfig adduser cpio tzdata findutils libcap2-bin openssl ca-certificates \
       libxcb-shm0 libxcb-render0 libxrender1 libxext6 \
       fonts-wqy-zenhei fonts-wqy-microhei fonts-droid-fallback fonts-noto-cjk \
+ && mv /tmp/ubuntu.sources /etc/apt/sources.list.d/ubuntu.sources \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=online /build/instdir /
 COPY licenses/ /usr/share/doc/superit-office/
