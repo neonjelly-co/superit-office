@@ -1,0 +1,4 @@
+{
+  "about": "Exceptions to the automated checks in scripts/compliance.py, each decided by a person. Keyed by check id and path. See docs/compliance-exceptions.md for the reasoning and the open legal questions.",
+  "exceptions": []
+}

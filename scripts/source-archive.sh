@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+# Write the release evidence for the local candidate of PLATFORM into dist/<version>/:
+#
+#   source/superit-office-<version>-src.tar   the complete corresponding source, shared by both platforms:
+#       upstream/online-<rev>.tar                 the exact upstream archive (sha256 in sources.lock.json)
+#       engine-externals/                         every third-party tarball the engine build used
+#       distribution/                             this repository at the release commit: patches, branding, scripts
+#       BUILDING.md                               how to rebuild the image from these files
+#   <platform>/sbom.spdx.json         SPDX SBOM of the image (Syft, pinned in the lock)
+#   <platform>/components.json        what a package scanner misses: the source-built engine, server and client
+#   <platform>/THIRD-PARTY-NOTICES.txt
+#   <platform>/manifest.json          ties image ID, platform, sources, lock and SBOM together
+#   <platform>/SHA256SUMS
+#
+# Needs a clean checkout (the distribution/ part must be a commit), a built candidate and its engine artifact.
+# This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
+# If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
+source "$(dirname "$0")/lib.sh"
+
+env_file="$WORK/candidate-$PLATFORM_SLUG.env"
+[ -f "$env_file" ] || die "no branded local candidate for $PLATFORM: run make build"
+image="$(sed -n 's/^tag=//p' "$env_file")"
+image_id="$(docker image inspect --format '{{.Id}}' "$image")" || die "$image is gone from the local image store"
+version="$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "$image")"
+key="$(sed -n 's/^engine_key=//p' "$env_file")"
+engine_dir="$CACHE/engine/$PLATFORM_SLUG-${key:0:16}"
+[ -f "$engine_dir/externals.sha256" ] || die "the engine artifact $engine_dir has no externals list; rebuild the engine"
+
+if [ -n "$(git -C "$ROOT" status --porcelain)" ]; then
+  [ "${SIO_ALLOW_DIRTY:-}" = 1 ] || die "the checkout has uncommitted changes; the source archive must match a commit"
+  warn "SIO_ALLOW_DIRTY=1: the archive's distribution/ part is HEAD, not the working tree. Not for a release."
+fi
+commit="$(git -C "$ROOT" rev-parse HEAD)"
+
+out="$ROOT/dist/$version"
+src_dir="$out/source"
+ev="$out/$PLATFORM_SLUG"
+mkdir -p "$src_dir" "$ev"
+archive="$src_dir/superit-office-$version-src.tar"
+
+# --- Source archive (once per version; the second platform checks it covers its externals too) ----------------
+stage="$WORK/source-stage"
+rm -rf "$stage" && mkdir -p "$stage/upstream" "$stage/engine-externals" "$stage/distribution"
+if [ -f "$archive" ]; then
+  log "source archive exists; checking it holds this platform's third-party tarballs"
+  tar -tf "$archive" | sed -n 's|^engine-externals/||p' | grep -v '^$' | LC_ALL=C sort >"$stage/have"
+  cut -d' ' -f3 "$engine_dir/externals.sha256" | LC_ALL=C sort >"$stage/need"
+  missing="$(comm -13 "$stage/have" "$stage/need")"
+  [ -z "$missing" ] || die "the source archive lacks tarballs $PLATFORM used: $missing. Remove $archive and run make sources for every platform."
+else
+  log "writing $(basename "$archive")"
+  cp "$ONLINE_TARBALL" "$stage/upstream/online-$ONLINE_REV.tar"
+  cp "$engine_dir/externals/"* "$stage/engine-externals/"
+  (cd "$stage/engine-externals" && sha256sum -c --quiet "$engine_dir/externals.sha256" 2>/dev/null ||
+    shasum -a 256 -c --quiet "$engine_dir/externals.sha256") || die "an engine tarball does not match its recorded digest"
+  git -C "$ROOT" archive --format=tar "$commit" | tar -x -C "$stage/distribution"
+  cat >"$stage/BUILDING.md" <<EOF
+# Building Superit Office $version from this archive
+
+This archive is the complete source of Superit Office $version: the upstream source, every third-party tarball its
+office core used, and Superit's patches, branding and build scripts (distribution/, commit $commit).
+
+1. Install Docker with Buildx, git, jq, curl, python3 (distribution/docs/maintaining.md lists what the build needs).
+2. Put the upstream archive where the build expects it, so nothing is downloaded:
+       mkdir -p distribution/.cache/sources
+       cp upstream/online-$ONLINE_REV.tar distribution/.cache/sources/
+3. Build for a platform, from distribution/:
+       cd distribution && make build PLATFORM=linux/amd64 VERSION=$version
+   The engine build fetches its third-party tarballs from the URLs in engine/download.lst and checks each digest.
+   The same files are in engine-externals/ here; copy them to a local web server or into the engine's
+   --with-external-tar directory to build without that download.
+4. make test and make compliance check the result as the release was checked.
+
+Upstream: Collabora Online $(lock .upstream.tag), revision $ONLINE_REV, from $(lock .sources.online.origin).
+EOF
+  # Deterministic: sorted names, fixed owner and time.
+  (cd "$stage" && find upstream engine-externals distribution BUILDING.md -print0 | LC_ALL=C sort -z |
+    tar --null -T - --no-recursion --owner=0 --group=0 --numeric-owner --mtime='2026-01-01 00:00:00Z' -cf "$archive.part" 2>/dev/null ||
+    tar -cf "$archive.part" upstream engine-externals distribution BUILDING.md)
+  mv "$archive.part" "$archive"
+fi
+archive_sha="$(sha256_of "$archive")"
+
+# --- SBOM ----------------------------------------------------------------------------------------------------------
+syft="$(lock .tools.syft.image)@$(lock .tools.syft.index_digest)"
+log "SBOM of $image with $(lock .tools.syft.image)"
+docker image save "$image" -o "$WORK/image-$PLATFORM_SLUG.tar"
+docker run --rm --network none -v "$WORK:/work:ro" "$syft" \
+  "docker-archive:/work/image-$PLATFORM_SLUG.tar" -o spdx-json --quiet >"$ev/sbom.spdx.json"
+rm -f "$WORK/image-$PLATFORM_SLUG.tar"
+
+# Source-built parts are invisible to a package scanner: list them, with their tarballs.
+jq -n --arg rev "$ONLINE_REV" --arg origin "$(lock .sources.online.origin)" --arg tag "$(lock .upstream.tag)" \
+  --arg archive_sha "$(lock .sources.online.archive.sha256)" \
+  --arg engine_version "$(cat "$engine_dir/engine-version")" \
+  --rawfile externals "$engine_dir/externals.sha256" \
+  '{source_built: [
+      {name: "Collabora Online server and browser client", version: $tag, revision: $rev, origin: $origin,
+       archive_sha256: $archive_sha, licence: "MPL-2.0", paths: ["/usr/bin/cool*", "/usr/share/coolwsd"]},
+      {name: "Collabora Office core (engine/)", version: $engine_version, revision: $rev, origin: $origin,
+       licence: "MPL-2.0 AND LGPL-3.0-or-later", paths: ["/opt/collaboraoffice"]}],
+    engine_third_party: ($externals | split("\n") | map(select(length > 0) | split("  ") | {file: .[1], sha256: .[0]})),
+    browser_third_party: "browser/node_shrinkpack in the upstream archive; licences in /usr/share/doc/superit-office/THIRDPARTYLICENSES"}' \
+  >"$ev/components.json"
+
+# --- Notices -------------------------------------------------------------------------------------------------------
+root="$WORK/rootfs/${image_id:7:12}"
+if [ ! -d "$root/usr" ]; then
+  mkdir -p "$root"
+  cid="$(docker create --platform "$PLATFORM" "$image")"
+  docker export "$cid" | tar -x -C "$root" usr/share/coolwsd usr/share/doc opt/collaboraoffice etc/coolwsd 2>/dev/null || true
+  docker rm -f "$cid" >/dev/null
+fi
+{
+  echo "Superit Office $version ($PLATFORM): third-party notices"
+  echo "Image $image_id. Generated from the image's own licence files by scripts/source-archive.sh."
+  printf '\n==== Superit Office notice ====\n\n'
+  cat "$root/usr/share/doc/superit-office/NOTICE.md"
+  printf '\n==== Browser client third-party licences (THIRDPARTYLICENSES) ====\n\n'
+  cat "$root/usr/share/doc/superit-office/THIRDPARTYLICENSES"
+  printf '\n==== Office core licence and bundled libraries (/opt/collaboraoffice/LICENSE.html, as text) ====\n\n'
+  python3 -I -c 'import html,re,sys; t=open(sys.argv[1],errors="replace").read(); t=re.sub(r"(?is)<(script|style).*?</\1>","",t); print(html.unescape(re.sub(r"<[^>]+>","",t)))' "$root/opt/collaboraoffice/LICENSE.html"
+  printf '\n==== Office core NOTICE ====\n\n'
+  cat "$root/opt/collaboraoffice/NOTICE"
+  printf '\n==== Operating system packages ====\n\nEach Ubuntu package keeps its licence in /usr/share/doc/<package>/copyright in the image; the SBOM lists them.\n'
+} >"$ev/THIRD-PARTY-NOTICES.txt"
+
+# --- Manifest and checksums ------------------------------------------------------------------------------------
+jq -n --arg version "$version" --arg platform "$PLATFORM" --arg image "$image" --arg id "$image_id" \
+  --arg commit "$commit" --arg lock_sha "$(sha256_of "$LOCK")" --arg rev "$ONLINE_REV" \
+  --arg archive "../source/$(basename "$archive")" --arg archive_sha "$archive_sha" --arg key "$key" \
+  '{version: $version, platform: $platform, image: {tag: $image, id: $id}, distribution_commit: $commit,
+    lock_sha256: $lock_sha, upstream_revision: $rev, engine_key: $key,
+    source_archive: {path: $archive, sha256: $archive_sha, contains: ["online", "engine-externals", "distribution", "BUILDING.md"]},
+    evidence: ["sbom.spdx.json", "components.json", "THIRD-PARTY-NOTICES.txt"]}' >"$ev/manifest.json"
+(cd "$ev" && for f in sbom.spdx.json components.json THIRD-PARTY-NOTICES.txt manifest.json; do echo "$(sha256_of "$f")  $f"; done
+  echo "$archive_sha  ../source/$(basename "$archive")") >"$ev/SHA256SUMS"
+log "evidence for $PLATFORM in ${ev#$ROOT/}; source archive sha256 $archive_sha"
