@@ -3,13 +3,14 @@
 #
 #   PLATFORM=linux/amd64 (default) or linux/arm64
 #   BRANDING=superit (default) or none, for the unbranded candidate
+#   VERSION=x.y.z the version a candidate is built as, and the one make manifest and make release work on
 #   IMAGE=<image> for make test, to check another image (the CODE baseline, for example)
 
 PLATFORM ?= linux/amd64
 BRANDING ?= superit
 export PLATFORM BRANDING VERSION
 
-.PHONY: help check fetch prepare build test sources compliance candidate release clean distclean
+.PHONY: help check fetch prepare build test sources compliance candidate manifest release clean distclean
 
 help:
 	@grep -E '^[a-z-]+:.*## ' Makefile | sed 's/:.*## /\t/'
@@ -35,7 +36,10 @@ sources: ## Write the source archive, notices and SBOM for the local candidate i
 compliance: ## Check the candidate and dist/ for missing source, licences and upstream product marks
 	@scripts/check-compliance.sh
 
-candidate: build test sources compliance ## Everything a platform's release candidate needs, in order
+candidate: build test sources compliance ## Everything a platform's release candidate needs, in order (set VERSION)
+
+manifest: ## Tie the linux/amd64 and linux/arm64 candidates into dist/<version>/release-manifest.json. Never pushes
+	@scripts/release-manifest.sh
 
 release: ## Publish VERSION (explicit only: make release VERSION=x.y.z)
 	@scripts/release.sh "$(VERSION)"
