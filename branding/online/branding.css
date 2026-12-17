@@ -26,6 +26,16 @@
 	background-size: 26px !important;
 }
 
+/* Backstage (the full-page File view): its header shows upstream's logo (images/collabora-office-white.svg) unless
+ * a brand sets it, as upstream's own brand themes do. Patch 0002 sets the header's text. */
+.backstage-header-title::before,
+html[data-theme=dark] .backstage-header-title::before {
+	background-image: url(images/superit-logo.svg) !important;
+	background-repeat: no-repeat !important;
+	background-position: center !important;
+	background-size: contain !important;
+}
+
 /* About dialog */
 #product-logo {
 	background-image: url(images/superit-logo.svg) !important;

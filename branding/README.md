@@ -5,7 +5,7 @@ Everything here is original Superit material. No file here is derived from upstr
 | File | What it is | Where it shows |
 | --- | --- | --- |
 | `mark.svg` | The Superit mark: a rounded square in `#1F2B36` with a circle in `#3CC274` | Source for everything below |
-| `online/images/superit-logo.svg` | The mark | Loading screen, header logo, About dialog |
+| `online/images/superit-logo.svg` | The mark | Loading screen, header logo, About dialog, backstage header (File) |
 | `online/images/favicon.svg` | The mark | Browser tab icon (patch `0001-serve-favicon-from-branding`) |
 | `online/images/toolbar-bg-logo.svg` | The mark | Required by `--with-app-branding`, which copies it to `images/toolbar-bg.svg`. The default stylesheet does not use it |
 | `online/branding.css` | Colours and logo placement | Server pages, loaded by coolwsd from `browser/dist` |

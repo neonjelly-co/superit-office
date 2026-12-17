@@ -1,0 +1,24 @@
+Name the backstage after the branding
+
+The backstage (the full-page File view) names the product in its header as the literal text "Collabora Office",
+which no branding setting changes. Take the name from the branding, as the About dialog does (brandProductName in
+branding.js), and keep upstream's text for a build without one. The header's logo is set by branding.css, the way
+upstream's own brand themes set it.
+Licence: MPL-2.0, like the file it changes.
+
+diff --git a/browser/src/control/backstage/Sidebar.tsx b/browser/src/control/backstage/Sidebar.tsx
+index 2b7f587..9858a32 100644
+--- a/browser/src/control/backstage/Sidebar.tsx
++++ b/browser/src/control/backstage/Sidebar.tsx
+@@ -72,7 +72,10 @@ namespace BackstageTemplates {
+   export function header(props: HeaderProps): HTMLElement {
+     return (
+       <div class="backstage-header">
+-        <span class="backstage-header-title">Collabora Office</span>
++        {/* Superit Office: the product name comes from the branding (branding.js), as in the About dialog. */}
++        <span class="backstage-header-title">
++          {(window as any).brandProductName || 'Collabora Office'}
++        </span>
+         {props.isStarterMode || !props.closeButtonEnabled
+           ? null
+           : closeButton(props.onClose)}

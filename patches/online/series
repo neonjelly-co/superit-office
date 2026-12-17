@@ -1,3 +1,4 @@
 # Applied in order by scripts/prepare.sh to the Online tree (paths relative to the monorepo root).
 # These patches must not touch engine/: put engine changes in patches/engine/series.
 0001-serve-favicon-from-branding.patch
+0002-name-the-backstage-after-the-branding.patch
