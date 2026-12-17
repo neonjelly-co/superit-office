@@ -33,4 +33,4 @@ No baseline change was necessary.
 | `--with-vendor=Collabora Productivity Limited` | `--with-vendor=Superit` |
 | CODE theme and proprietary `online-branding` package applied to `browser/dist` | `--disable-branding`, then our `--with-app-branding` |
 | Core `EULA.odt` and `EULA_en-US.rtf` installed | Left out of the image (see `docs/compliance-exceptions.md`) |
-| Package-based (RPM) build, multiple languages | Same `CPLinux-LOKit` distro configuration, so the same language list, built in Ubuntu 24.04 |
+| Package-based (RPM) build, multiple languages | Same `CPLinux-LOKit` distro configuration, built in Ubuntu 24.04. **English (en-US) only for now**: the language list needs the `translations` repository checked out at `engine/translations`, which the Online commit does not contain and the lock does not pin. Configure says so (`--with-lang is not supported without the translations repo ... falling back to en-US`). The browser client's own translations are unaffected (46 languages in `browser/dist/l10n`). The core's UI strings and the client's names for office commands are English: the image has no core language packs, and `l10n/uno/*.json` are empty |

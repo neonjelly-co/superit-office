@@ -49,6 +49,10 @@ Secrets never go into the repository. The registry login for `make release` stay
 
 `make candidate` runs 4 to 7. `make clean` removes `.work`. `make distclean` also removes `.cache` and `dist`, after which the next build compiles the engine again.
 
+### AMD64 on Apple silicon
+
+Docker Desktop runs AMD64 under Rosetta. The build works, slowly: about four hours of engine compile, most of it in the third-party libraries' configure scripts. Docker stops while the Mac sleeps, and a closed lid sends it to sleep: run `caffeinate -s make build ...` on mains power. The image cannot run as deployed there: Rosetta refuses seccomp filters, and the kit exits when it cannot install its own, so `make test` fails. `OFFICE_EXTRA_PARAMS=--o:security.seccomp=false make test` checks everything else and records the override; the check as deployed needs an AMD64 host (`docs/evidence/wopi-checks.md`).
+
 ## The engine cache
 
 The engine (the office core in `engine/`) takes hours to compile and changes rarely. `make build` exports it once per *engine key* to `.cache/engine/<platform>-<key>/` and reuses it after that. The key is a digest of:

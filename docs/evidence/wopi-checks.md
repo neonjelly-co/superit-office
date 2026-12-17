@@ -43,6 +43,8 @@ On Apple silicon, Docker Desktop runs an AMD64 image under Rosetta, which refuse
 - **Only `.docx` is round-tripped.** The other six kinds are checked through discovery only.
 - **Conflict handling against a real editor** (`1010` when the storage changed meanwhile) is covered only by the Drive's in-process test, not with the candidate.
 - **Isolation of the callback network** is checked as "not published to the host". The network is an ordinary Compose-style network, not `--internal`, as in production.
+- **The kit's seccomp lockdown** is not exercised for AMD64 on Apple silicon (see "Under emulation"). The AMD64 candidate has passed only with it made non-fatal.
+- **WOPI proof keys.** The image ships no proof key (the runtime stage removes it, as upstream's Alpine image does), so discovery has no `proof-key` and the candidate signs no requests. The passing run shows the Drive does not require proofs; whether it should is not checked here.
 
 ## Runs
 
@@ -50,6 +52,7 @@ On Apple silicon, Docker Desktop runs an AMD64 image under Rosetta, which refuse
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-16 15:06 | `collabora/code:26.04.6.2.1`, image `sha256:0bc5c1beb364…` (the baseline, not a candidate) | linux/arm64, native | `ghcr.io/neonjelly-co/superit-drive@sha256:63ddf0bc00ad…`; Drive checkout `f422c39b2eda` for its unit tests | `IMAGE=collabora/code:26.04.6.2.1 PLATFORM=linux/arm64 make test` | **pass**, all 15 checks |
 | 2026-12-16 15:07 | `superit-drive-test-webdav` (deliberately not an editor) | linux/arm64 | same | `IMAGE=superit-drive-test-webdav PLATFORM=linux/arm64 scripts/test.sh` | **fail**, exit 1 (shows that failures propagate) |
-| — | Unbranded source-built candidate | linux/amd64 | — | `make build BRANDING=none && make test` | **not run**: no candidate exists yet (see `build-status.md`) |
+| 2026-12-17 06:39 | `superit-office:unbranded-38e5d6ebeb-linux-amd64`, image `sha256:ccdbb122e131…` (unbranded, built from source, `build-status.md`) | linux/amd64, under Rosetta | same Drive image; Drive checkout `f422c39b2eda` | `DRIVE_DIR=<drive checkout> make test` | **fail**, exit 2: the Drive's unit tests and the listener check pass, the candidate never answers discovery because every kit exits on the seccomp lockdown (emulation, see above). Took 3 min 11 s |
+| 2026-12-17 06:42 | same image | linux/amd64, under Rosetta | same | `DRIVE_DIR=<drive checkout> OFFICE_EXTRA_PARAMS=--o:security.seccomp=false make test` | **pass**, all 15 checks: discovery offers `edit` for all seven kinds, CheckFileInfo, GetFile, PutFile; the Drive reads back 5461 bytes with the marker; the outsider gets 404; WOPI listener not published. Took 17 s |
 
 The baseline run proves the harness and the host contract before any change to the product. The unbranded candidate has to pass the same command before branding is accepted (#4), and the branded one again afterwards (#5).
