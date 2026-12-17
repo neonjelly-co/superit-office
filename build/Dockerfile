@@ -158,11 +158,13 @@ RUN make install DESTDIR=/build/instdir \
  && rm -f /build/instdir/opt/collaboraoffice/EULA.odt /build/instdir/opt/collaboraoffice/EULA_en-US.rtf \
  && if [ -f /build/branding/legal/index.html ]; then cp /build/branding/legal/index.html "$legal/index.html"; fi
 # configure writes upstream's product site as the default user_interface.brandProductURL, which the client prefers to
-# the branding's own link. Ship it empty. Fail if upstream changed the line, so this gets reviewed.
+# the branding's own link. Ship it empty. Fail if upstream changed the line, so this gets reviewed, or if any other
+# setting names an upstream site. (The file's opening comment links upstream's configuration documentation; a
+# comment configures nothing, and make compliance checks values the same way.)
 RUN conf=/build/instdir/etc/coolwsd/coolwsd.xml \
  && test "$(grep -c '>https://www.collaboraonline.com</brandProductURL>' "$conf")" = 1 \
  && sed -i 's|>https://www.collaboraonline.com</brandProductURL>|></brandProductURL>|' "$conf" \
- && ! grep -q 'collaboraonline.com' "$conf"
+ && ! grep -E '>[[:space:]]*https?://[^<]*collabora[^<]*</' "$conf"
 
 # ---- runtime: what ships ---------------------------------------------------------------------------------------
 FROM ${UBUNTU_IMAGE} AS runtime
