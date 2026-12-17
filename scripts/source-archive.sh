@@ -3,11 +3,13 @@
 #
 #   source/superit-office-<version>-src.tar   the complete corresponding source, shared by both platforms:
 #       upstream/online-<rev>.tar                 the exact upstream archive (sha256 in sources.lock.json)
+#       upstream/translations-<rev>.tar           the core's translations, as locked (placed at engine/translations)
 #       engine-externals/                         every third-party tarball the engine build used
 #       distribution/                             this repository at the release commit: patches, branding, scripts
 #       BUILDING.md                               how to rebuild the image from these files
 #   <platform>/sbom.spdx.json         SPDX SBOM of the image (Syft, pinned in the lock)
-#   <platform>/components.json        what a package scanner misses: the source-built engine, server and client
+#   <platform>/components.json        what a package scanner misses: the source-built engine, its translations,
+#                                     the server and client
 #   <platform>/THIRD-PARTY-NOTICES.txt
 #   <platform>/manifest.json          ties image ID, platform, sources, lock and SBOM together
 #   <platform>/SHA256SUMS
@@ -55,6 +57,11 @@ if [ -f "$archive" ]; then
 else
   log "writing $(basename "$archive")"
   cp "$ONLINE_TARBALL" "$stage/upstream/online-$ONLINE_REV.tar"
+  cp "$TRANSLATIONS_TARBALL" "$stage/upstream/translations-$TRANSLATIONS_REV.tar"
+  for f in "online-$ONLINE_REV.tar:online" "translations-$TRANSLATIONS_REV.tar:translations"; do
+    [ "$(sha256_of "$stage/upstream/${f%%:*}")" = "$(lock ".sources.${f##*:}.archive.sha256")" ] ||
+      die "upstream/${f%%:*} does not match sources.lock.json; run make fetch"
+  done
   cp "$engine_dir/externals/"* "$stage/engine-externals/"
   (cd "$stage/engine-externals" && sha256sum -c --quiet "$engine_dir/externals.sha256" 2>/dev/null ||
     shasum -a 256 -c --quiet "$engine_dir/externals.sha256") || die "an engine tarball does not match its recorded digest"
@@ -62,13 +69,16 @@ else
   cat >"$stage/BUILDING.md" <<EOF
 # Building Superit Office $version from this archive
 
-This archive is the complete source of Superit Office $version: the upstream source, every third-party tarball its
-office core used, and Superit's patches, branding and build scripts (distribution/, commit $commit).
+This archive is the complete source of Superit Office $version: the upstream source and the office core's
+translations, every third-party tarball its office core used, and Superit's patches, branding and build scripts
+(distribution/, commit $commit).
 
 1. Install Docker with Buildx, git, jq, curl, python3 (distribution/docs/maintaining.md lists what the build needs).
-2. Put the upstream archive where the build expects it, so nothing is downloaded:
+2. Put the upstream archives where the build expects them, so neither is downloaded:
        mkdir -p distribution/.cache/sources
-       cp upstream/online-$ONLINE_REV.tar distribution/.cache/sources/
+       cp upstream/online-$ONLINE_REV.tar upstream/translations-$TRANSLATIONS_REV.tar distribution/.cache/sources/
+   make fetch checks each against its digest in distribution/sources.lock.json. make prepare puts the translations at
+   engine/translations, where upstream's own release source has them.
 3. Build for a platform, from distribution/:
        cd distribution && make build PLATFORM=linux/amd64 VERSION=$version
    The engine build fetches its third-party tarballs from the URLs in engine/download.lst and checks each digest.
@@ -77,6 +87,7 @@ office core used, and Superit's patches, branding and build scripts (distributio
 4. make test and make compliance check the result as the release was checked.
 
 Upstream: Collabora Online $(lock .upstream.tag), revision $ONLINE_REV, from $(lock .sources.online.origin).
+Translations: $(lock .sources.translations.ref), revision $TRANSLATIONS_REV, from $(lock .sources.translations.origin).
 EOF
   # Deterministic: sorted names, fixed owner and time.
   (cd "$stage" && find upstream engine-externals distribution BUILDING.md -print0 | LC_ALL=C sort -z |
@@ -94,21 +105,7 @@ docker run --rm --network none -v "$WORK:/work:ro" "$syft" \
   "docker-archive:/work/image-$PLATFORM_SLUG.tar" -o spdx-json --quiet >"$ev/sbom.spdx.json"
 rm -f "$WORK/image-$PLATFORM_SLUG.tar"
 
-# Source-built parts are invisible to a package scanner: list them, with their tarballs.
-jq -n --arg rev "$ONLINE_REV" --arg origin "$(lock .sources.online.origin)" --arg tag "$(lock .upstream.tag)" \
-  --arg archive_sha "$(lock .sources.online.archive.sha256)" \
-  --arg engine_version "$(cat "$engine_dir/engine-version")" \
-  --rawfile externals "$engine_dir/externals.sha256" \
-  '{source_built: [
-      {name: "Collabora Online server and browser client", version: $tag, revision: $rev, origin: $origin,
-       archive_sha256: $archive_sha, licence: "MPL-2.0", paths: ["/usr/bin/cool*", "/usr/share/coolwsd"]},
-      {name: "Collabora Office core (engine/)", version: $engine_version, revision: $rev, origin: $origin,
-       licence: "MPL-2.0 AND LGPL-3.0-or-later", paths: ["/opt/collaboraoffice"]}],
-    engine_third_party: ($externals | split("\n") | map(select(length > 0) | split("  ") | {file: .[1], sha256: .[0]})),
-    browser_third_party: "browser/node_shrinkpack in the upstream archive; licences in /usr/share/doc/superit-office/THIRDPARTYLICENSES"}' \
-  >"$ev/components.json"
-
-# --- Notices -------------------------------------------------------------------------------------------------------
+# The image's files that the component list and the notices are read from.
 root="$WORK/rootfs/${image_id:7:12}"
 if [ ! -d "$root/usr" ]; then
   mkdir -p "$root"
@@ -116,6 +113,35 @@ if [ ! -d "$root/usr" ]; then
   docker export "$cid" | tar -x -C "$root" usr/share/coolwsd usr/share/doc opt/collaboraoffice etc/coolwsd 2>/dev/null || true
   docker rm -f "$cid" >/dev/null
 fi
+# The core's interface languages as shipped: one language pack configuration each.
+langs="$(cd "$root/opt/collaboraoffice/share/registry/res" 2>/dev/null && ls fcfg_langpack_*.xcd 2>/dev/null |
+  sed 's/^fcfg_langpack_//; s/\.xcd$//' | LC_ALL=C sort | xargs || true)"
+[ -n "$langs" ] || die "the image has no core language packs (share/registry/res/fcfg_langpack_*.xcd)"
+
+# Source-built parts are invisible to a package scanner: list them, with their tarballs.
+jq -n --arg rev "$ONLINE_REV" --arg origin "$(lock .sources.online.origin)" --arg tag "$(lock .upstream.tag)" \
+  --arg archive_sha "$(lock .sources.online.archive.sha256)" \
+  --arg engine_version "$(cat "$engine_dir/engine-version")" \
+  --arg t_rev "$TRANSLATIONS_REV" --arg t_origin "$(lock .sources.translations.origin)" \
+  --arg t_ref "$(lock .sources.translations.ref)" --arg t_sha "$(lock .sources.translations.archive.sha256)" \
+  --arg t_licence "$(lock .sources.translations.licence)" \
+  --arg langs "$langs" \
+  --rawfile externals "$engine_dir/externals.sha256" \
+  '{source_built: [
+      {name: "Collabora Online server and browser client", version: $tag, revision: $rev, origin: $origin,
+       archive_sha256: $archive_sha, licence: "MPL-2.0", paths: ["/usr/bin/cool*", "/usr/share/coolwsd"]},
+      {name: "Collabora Office core (engine/)", version: $engine_version, revision: $rev, origin: $origin,
+       licence: "MPL-2.0 AND LGPL-3.0-or-later", paths: ["/opt/collaboraoffice"]},
+      {name: "Collabora Office core translations (engine/translations)", version: ($t_ref | sub("^refs/tags/"; "")),
+       revision: $t_rev, origin: $t_origin, archive_sha256: $t_sha, licence: $t_licence,
+       languages: ($langs | split(" ") | map(select(length > 0))),
+       paths: ["/opt/collaboraoffice/program/resource", "/opt/collaboraoffice/share/registry/res",
+               "/usr/share/coolwsd/browser/dist/l10n/uno"]}],
+    engine_third_party: ($externals | split("\n") | map(select(length > 0) | split("  ") | {file: .[1], sha256: .[0]})),
+    browser_third_party: "browser/node_shrinkpack in the upstream archive; licences in /usr/share/doc/superit-office/THIRDPARTYLICENSES"}' \
+  >"$ev/components.json"
+
+# --- Notices -------------------------------------------------------------------------------------------------------
 {
   echo "Superit Office $version ($PLATFORM): third-party notices"
   echo "Image $image_id. Generated from the image's own licence files by scripts/source-archive.sh."
@@ -127,16 +153,23 @@ fi
   python3 -I -c 'import html,re,sys; t=open(sys.argv[1],errors="replace").read(); t=re.sub(r"(?is)<(script|style).*?</\1>","",t); print(html.unescape(re.sub(r"<[^>]+>","",t)))' "$root/opt/collaboraoffice/LICENSE.html"
   printf '\n==== Office core NOTICE ====\n\n'
   cat "$root/opt/collaboraoffice/NOTICE"
+  printf '\n==== Office core translations ====\n\n'
+  printf 'The user interface translations of the office core come from %s, %s (revision %s), built in at\n' \
+    "$(lock .sources.translations.origin)" "$(lock .sources.translations.ref)" "$TRANSLATIONS_REV"
+  printf '/opt/collaboraoffice/program/resource and share/registry/res, and into the browser client'"'"'s l10n/uno.\nLicence: %s\n' \
+    "$(lock .sources.translations.licence)"
   printf '\n==== Operating system packages ====\n\nEach Ubuntu package keeps its licence in /usr/share/doc/<package>/copyright in the image; the SBOM lists them.\n'
 } >"$ev/THIRD-PARTY-NOTICES.txt"
 
 # --- Manifest and checksums ------------------------------------------------------------------------------------
 jq -n --arg version "$version" --arg platform "$PLATFORM" --arg image "$image" --arg id "$image_id" \
   --arg commit "$commit" --argjson dirty "$dirty" --arg lock_sha "$(sha256_of "$LOCK")" --arg rev "$ONLINE_REV" \
+  --arg t_rev "$TRANSLATIONS_REV" \
   --arg archive "../source/$(basename "$archive")" --arg archive_sha "$archive_sha" --arg key "$key" \
   '{version: $version, platform: $platform, image: {tag: $image, id: $id}, distribution_commit: $commit,
-    distribution_dirty: $dirty, lock_sha256: $lock_sha, upstream_revision: $rev, engine_key: $key,
-    source_archive: {path: $archive, sha256: $archive_sha, contains: ["online", "engine-externals", "distribution", "BUILDING.md"]},
+    distribution_dirty: $dirty, lock_sha256: $lock_sha, upstream_revision: $rev, translations_revision: $t_rev,
+    engine_key: $key,
+    source_archive: {path: $archive, sha256: $archive_sha, contains: ["online", "translations", "engine-externals", "distribution", "BUILDING.md"]},
     evidence: ["sbom.spdx.json", "components.json", "THIRD-PARTY-NOTICES.txt"]}' >"$ev/manifest.json"
 (cd "$ev" && for f in sbom.spdx.json components.json THIRD-PARTY-NOTICES.txt manifest.json; do echo "$(sha256_of "$f")  $f"; done
   echo "$archive_sha  ../source/$(basename "$archive")") >"$ev/SHA256SUMS"

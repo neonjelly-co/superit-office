@@ -38,7 +38,7 @@ RUN snapshot="https://snapshot.ubuntu.com/ubuntu/${APT_SNAPSHOT}/" \
  && $apt install -y --no-install-recommends \
       build-essential autoconf automake libtool pkg-config m4 gperf nasm flex bison \
       git ca-certificates curl wget zip unzip rsync xz-utils file ccache \
-      python3 python3-dev python3-lxml python3-polib python3-setuptools \
+      python3 python3-dev python3-lxml python3-polib python3-setuptools gettext \
       libxslt1-dev xsltproc libxml2-utils \
       libx11-dev libxrender-dev libxext-dev libxrandr-dev libxinerama-dev libxt-dev libsm-dev libice-dev \
       libfontconfig-dev libfreetype-dev libpng-dev zlib1g-dev uuid-dev libnss3-dev libkrb5-dev \
@@ -60,9 +60,16 @@ COPY --from=engine-src --chown=builder . /build/engine
 # Upstream's own configuration for its server builds (docker/from-source/build.sh): the CPLinux-LOKit distro file,
 # no packaging, no symbols. The later options override the distro file: our own core images instead of
 # icon-themes/galaxy/brand_cp, and our vendor name.
+# The distro file includes upstream's language list (distro-configs/Langs.conf). configure builds it only with the
+# translations at engine/translations (scripts/prepare.sh puts them there) and otherwise falls back to English with a
+# warning, so the configured list is checked against Langs.conf.
 RUN ./autogen.sh --with-distro=CPLinux-LOKit --disable-epm --without-package-format --disable-symbols \
       --with-branding=superit-brand --with-vendor=Superit \
-      --with-external-tar=/build/external
+      --with-external-tar=/build/external \
+ && want="$(sed -n 's/^--with-lang=//p' distro-configs/Langs.conf | tr ' ' '\n' | LC_ALL=C sort | xargs)" \
+ && got="$(sed -n 's/^WITH_LANG=//p' config_host_lang.mk | tr ' ' '\n' | LC_ALL=C sort | xargs)" \
+ && echo "languages: $got" \
+ && test -n "$want" && test "$want" = "$got"
 # Downloads every tarball the configuration needs, each checked against download.lst.
 RUN make fetch
 

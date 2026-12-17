@@ -276,11 +276,14 @@ archive_bytes="$(wc -c <"$archive" | tr -d ' ')"
 
 jq -n --arg version "$version" --arg when "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg commit "$commit" --arg lock_sha "$lock_sha" \
   --arg up_tag "$(lock .upstream.tag)" --arg up_rev "$ONLINE_REV" --arg up_origin "$(lock .sources.online.origin)" \
+  --arg tr_ref "$(lock .sources.translations.ref)" --arg tr_rev "$TRANSLATIONS_REV" \
+  --arg tr_origin "$(lock .sources.translations.origin)" \
   --arg archive "source/$(basename "$archive")" --arg archive_sha "$archive_sha" --arg archive_bytes "$archive_bytes" \
   --slurpfile amd64 "$tmp/linux-amd64.json" --slurpfile arm64 "$tmp/linux-arm64.json" \
   '{schema: 1, version: $version, written_at: $when,
     distribution: {commit: $commit, lock_sha256: $lock_sha},
-    upstream: {tag: $up_tag, revision: $up_rev, origin: $up_origin},
+    upstream: {tag: $up_tag, revision: $up_rev, origin: $up_origin,
+               translations: {ref: $tr_ref, revision: $tr_rev, origin: $tr_origin}},
     source_archive: {path: $archive, sha256: $archive_sha, bytes: ($archive_bytes | tonumber)},
     platforms: {"linux/amd64": $amd64[0], "linux/arm64": $arm64[0]}}' >"$tmp/release-manifest.json"
 

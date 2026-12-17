@@ -42,4 +42,7 @@ esac
 ONLINE_REV="$(lock .sources.online.revision)"
 ONLINE_SHORT="${ONLINE_REV:0:10}"
 ONLINE_TARBALL="$CACHE/sources/online-$ONLINE_REV.tar"
+# The core's translations: a repository of their own, placed at engine/translations (sources.lock.json).
+TRANSLATIONS_REV="$(lock .sources.translations.revision)"
+TRANSLATIONS_TARBALL="$CACHE/sources/translations-$TRANSLATIONS_REV.tar"
 CANDIDATE_TAG="superit-office:candidate-$ONLINE_SHORT-$PLATFORM_SLUG"

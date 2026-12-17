@@ -67,6 +67,17 @@ fx="$tmp/repo"
 mkdir -p "$fx"
 (cd "$src" && git ls-files -co --exclude-standard) | while IFS= read -r f; do [ ! -f "$src/$f" ] || echo "$f"; done >"$tmp/files"
 (cd "$src" && tar -cf - -T "$tmp/files") | tar -xf - -C "$fx"
+# Stand-ins for the upstream and translations archives (what make fetch leaves in .cache/sources). The fixture's lock
+# names their digests, as the real lock names the real archives', because make sources checks them.
+rev="$(jq -r .sources.online.revision "$fx/sources.lock.json")"
+trev="$(jq -r .sources.translations.revision "$fx/sources.lock.json")"
+mkdir -p "$fx/.cache/sources"
+tar -cf "$fx/.cache/sources/online-$rev.tar" -C "$fx" README.md
+tar -cf "$fx/.cache/sources/translations-$trev.tar" -C "$fx" Makefile
+jq --arg o "$(shasum -a 256 "$fx/.cache/sources/online-$rev.tar" | cut -d' ' -f1)" \
+  --arg t "$(shasum -a 256 "$fx/.cache/sources/translations-$trev.tar" | cut -d' ' -f1)" \
+  '.sources.online.archive.sha256 = $o | .sources.translations.archive.sha256 = $t' \
+  "$fx/sources.lock.json" >"$tmp/lock.json" && mv "$tmp/lock.json" "$fx/sources.lock.json"
 git -C "$fx" init -q
 git -C "$fx" add -A
 git -C "$fx" commit -q -m "release test fixture"
@@ -76,9 +87,7 @@ git -C "$fx" push -q origin HEAD:refs/heads/main
 commit="$(git -C "$fx" rev-parse HEAD)"
 
 # --- What make fetch and make prepare would have left, and an engine artifact per platform --------------------------
-rev="$(jq -r .sources.online.revision "$fx/sources.lock.json")"
-mkdir -p "$fx/.cache/sources" "$fx/.work/tree/engine" "$fx/.work/tree/online/browser/images"
-tar -cf "$fx/.cache/sources/online-$rev.tar" -C "$fx" README.md # stands in for the upstream archive
+mkdir -p "$fx/.work/tree/engine" "$fx/.work/tree/online/browser/images"
 for slug in linux-amd64 linux-arm64; do
   key="$(printf 'engine inputs %s' "$slug" | shasum -a 256 | cut -d' ' -f1)"
   echo "$key" >"$fx/.work/engine-key-$slug"
@@ -97,7 +106,8 @@ printf 'seconds=15120\nbuilt_at=2026-12-16T10:00:00Z\nexecution=emulated\nbuilde
 # The exported image filesystem that source-archive.sh and check-compliance.sh read (instead of docker export).
 make_rootfs() {
   local r="$1" d="$1/usr/share/coolwsd/browser/dist" f
-  mkdir -p "$d/legal" "$r/usr/share/doc/superit-office" "$r/opt/collaboraoffice" "$r/etc/coolwsd"
+  mkdir -p "$d/legal" "$r/usr/share/doc/superit-office" "$r/opt/collaboraoffice/share/registry/res" "$r/etc/coolwsd"
+  for f in de en-US; do echo "fixture" >"$r/opt/collaboraoffice/share/registry/res/fcfg_langpack_$f.xcd"; done
   printf '<config><host desc="example">https://cloud.example.com:443</host></config>\n' >"$r/etc/coolwsd/coolwsd.xml"
   for f in MPL-2.0.txt NOTICE.md THIRDPARTYLICENSES; do echo "fixture $f" >"$r/usr/share/doc/superit-office/$f"; done
   for f in index.html NOTICE.txt MPL-2.0.txt COPYING.txt THIRDPARTYLICENSES.txt core-LICENSE.html; do echo "fixture $f" >"$d/legal/$f"; done

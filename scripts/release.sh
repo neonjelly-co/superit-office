@@ -537,7 +537,7 @@ One image index for two platforms, with no \`latest\` tag:
 
 ## Files
 
-- \`$P-src.tar.xz\`: the complete corresponding source. It decompresses to \`$(basename "$(mf .source_archive.path)")\` (sha256 \`$(mf .source_archive.sha256)\`): the upstream source, every third-party tarball the office core used, and this repository at $tag. \`BUILDING.md\` inside says how to rebuild the image.
+- \`$P-src.tar.xz\`: the complete corresponding source. It decompresses to \`$(basename "$(mf .source_archive.path)")\` (sha256 \`$(mf .source_archive.sha256)\`): the upstream source and the office core's translations, every third-party tarball the office core used, and this repository at $tag. \`BUILDING.md\` inside says how to rebuild the image.
 - \`$P-linux-amd64.sbom.spdx.json\`, \`$P-linux-arm64.sbom.spdx.json\`: a software bill of materials for each platform.
 - \`$P-linux-amd64.components.json\`, \`$P-linux-arm64.components.json\`: the components built from source, which a package scanner misses.
 - \`$P-linux-amd64.THIRD-PARTY-NOTICES.txt\`, \`$P-linux-arm64.THIRD-PARTY-NOTICES.txt\`: licences and notices of what each image contains.

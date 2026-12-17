@@ -193,7 +193,7 @@ def main(a):
             ok = sp and sp.is_file() and sha256(sp) == src.get("sha256")
             check("the manifest's source archive exists and matches", ok, src.get("path", "not named"))
             inside = set(m.get("source_archive", {}).get("contains", []))
-            want = {"online", "engine-externals", "distribution", "BUILDING.md"}
+            want = {"online", "translations", "engine-externals", "distribution", "BUILDING.md"}
             check("the source archive holds upstream source, third-party tarballs, our changes and instructions",
                   want <= inside, ", ".join(sorted(want - inside)))
 

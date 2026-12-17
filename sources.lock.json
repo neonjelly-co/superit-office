@@ -4,7 +4,7 @@
     "version": "26.04.6.2",
     "tag": "cp-26.04.6-2",
     "reference_image": "collabora/code:26.04.6.2.1",
-    "pairing": "Online and the office core are one monorepo since 26.04: the core is the engine/ directory of the same commit. See docs/evidence/source-pair.md."
+    "pairing": "Online and the office core are one monorepo since 26.04: the core is the engine/ directory of the same commit. Its translations are a repository of their own, at the same release tag. See docs/evidence/source-pair.md."
   },
   "sources": {
     "online": {
@@ -30,6 +30,7 @@
       "kind": "subtree",
       "of": "online",
       "path": "engine",
+      "tree": "51bd78269bc72324c7d89346f10ed5bb9ea2127c",
       "licence": "MPL-2.0, parts LGPL-3.0-or-later (engine/COPYING, COPYING.MPL, COPYING.LGPL)",
       "externals": {
         "list": "engine/download.lst",
@@ -37,6 +38,21 @@
         "origin": "https://gerrit.collaboraoffice.com/src/, and /extern/ for prebuilt files such as the OpenSymbol font, as engine/Makefile.fetch names them",
         "verification": "Each tarball is checked against its SHA-256 in download.lst by the engine's own fetch step. The tarballs a build used are listed in the engine artifact (externals.sha256)."
       }
+    },
+    "translations": {
+      "kind": "git",
+      "origin": "https://gerrit.collaboraoffice.com/translations",
+      "ref": "refs/tags/cp-26.04.6-2",
+      "revision": "24c6bad678fc564e96a881763e250e2f0b469843",
+      "tree": "709d98fa44c08073485647b9b4bd8a63d6cf6bca",
+      "archive": {
+        "command": "git archive --format=tar --prefix=translations/ <revision>",
+        "sha256": "56bf37b805e7eb45d21cc9b49596726474d65a4c8daaaf67e371e9ca2b91da0e"
+      },
+      "path": "engine/translations",
+      "pairing": "The same release tag as online, by the same tagger six minutes later. Online's scripts/make-source-tarball.sh at the locked commit builds a release's source from both repositories at one tag, with translations at engine/translations. The reference image's compiled catalogs match this revision and neither neighbouring tag. See docs/evidence/source-pair.md.",
+      "licence": "Not declared: the repository has no licence file and its Hosted Weblate components name none. They translate the core's strings (MPL-2.0, parts LGPL-3.0-or-later), and upstream ships them in CODE and in its release source. Open for legal review (docs/compliance-exceptions.md)",
+      "languages": "engine/distro-configs/Langs.conf, through --with-distro=CPLinux-LOKit, as upstream builds CODE"
     },
     "node": {
       "kind": "archive",

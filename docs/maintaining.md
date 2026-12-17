@@ -41,8 +41,8 @@ Secrets never go into the repository. The registry login for `make release` stay
 `make help` lists them. In order:
 
 1. `make check`: tools, Docker, platform, disk and memory.
-2. `make fetch`: download and verify the online archive, the Node.js tarball and the base image manifest for `PLATFORM`.
-3. `make prepare`: unpack, apply `patches/`, split the engine and online build contexts, compute the engine cache key.
+2. `make fetch`: download and verify the online and translations archives, the Node.js tarball and the base image manifest for `PLATFORM`.
+3. `make prepare`: unpack, put the translations at `engine/translations`, apply `patches/`, split the engine and online build contexts, compute the engine cache key.
 4. `make build`: build the engine if no artifact exists for its key, then the server, client and image. The image is loaded into the local image store as `superit-office:candidate-<rev>-<platform>`. `BRANDING=none` builds the unbranded candidate.
 5. `make test`: the WOPI checks against that image (`IMAGE=` checks another, such as the CODE baseline).
 6. `make sources`: source archive, SBOM, notices and manifest in `dist/`.
@@ -79,7 +79,7 @@ Each step leaves a record that the next one checks, so `make manifest` copies fa
 The engine (the office core in `engine/`) takes hours to compile and changes rarely. `make build` exports it once per *engine key* to `.cache/engine/<platform>-<key>/` and reuses it after that. The key is a digest of:
 
 - the platform
-- the git tree of `engine/` at the locked revision
+- the git tree of `engine/` at the locked revision, and the tree of the locked translations (both from the lock, which `make fetch` checks, so a build from the source archive without git gets the same key)
 - `patches/engine/*` and `branding/engine/*`
 - the base image, apt snapshot and Node.js entries of the lock
 - the Dockerfile up to the line `# ---- end of engine inputs ----`
@@ -112,7 +112,9 @@ The compile runs offline in two steps of several hours together: the third-party
 | `sources.online.archive.sha256` | Digest of `git archive --format=tar --prefix=online/ <revision>`, the exact file the build unpacks and the source archive ships |
 | `sources.online.licence`, `sources.engine.licence` | The components' licences |
 | `sources.engine` | The core: `engine/` of the same commit. No separate revision exists since upstream became a monorepo |
+| `sources.engine.tree` | The git tree of `engine/` at that commit. `fetch` checks it when it has the git cache; the engine key names it |
 | `sources.engine.externals.list_sha256` | Digest of `engine/download.lst`, which holds the SHA-256 of every third-party tarball the core may fetch. The core's own fetch step checks each download against it |
+| `sources.translations` | The core's translations, a repository of their own: origin, `ref` (the release tag, not trusted), `revision`, `tree` and `archive.sha256` (of `git archive --format=tar --prefix=translations/ <revision>`), checked like Online's. `path` is where `prepare` puts them, `engine/translations`. Without them the core builds English only. `pairing` and `licence` say why this revision and what is known of its licence (`docs/evidence/source-pair.md`) |
 | `sources.node` | Node.js for the browser build. Build only, not shipped. URL and SHA-256 per platform |
 | `base_images.ubuntu` | Base image tag, index digest and per-platform manifest digests. `fetch` checks the registry still serves those manifests under that index |
 | `apt.snapshot` | The snapshot.ubuntu.com date every apt install resolves against (AMD64 only, see `apt.note`) |
@@ -124,7 +126,8 @@ This is manual. No job does it.
 
 1. Find the new tag in `git ls-remote --tags https://gerrit.collaboraoffice.com/online 'cp-*'`. Upstream tags each release `cp-<version>-<build>`. A CODE image tag `A.B.C.D.E` is release `A.B.C-D`, and its `/hosting/capabilities` reports `productVersionHash`, the commit's first ten hex digits. Check that the hash matches the commit the tag resolves to.
 2. Shallow-fetch it and read `configure.ac` and `engine/configure.ac`. Both `AC_INIT` versions must be the release version. That is the pairing evidence: one commit, both components.
-3. Update `upstream.*`, `sources.online.ref`, `revision`, `tree` (`git rev-parse <rev>^{tree}`), `archive.sha256` (`git archive --format=tar --prefix=online/ <rev> | sha256sum`) and `externals.list_sha256` (`sha256sum engine/download.lst`).
+   The translations carry the same tag: `git ls-remote --tags https://gerrit.collaboraoffice.com/translations '<tag>'`. Upstream's `scripts/make-source-tarball.sh` builds a release's source from the two at one tag. Check that the tag exists and was made with Online's (tagger and date of both tag objects), and compare the reference image's compiled catalogs (`program/resource/<lang>/LC_MESSAGES/*.mo`) with the tag's `.po` files as `docs/evidence/source-pair.md` did. If the tag is missing or the catalogs differ, stop: do not pick a revision by date.
+3. Update `upstream.*`, `sources.online.ref`, `revision`, `tree` (`git rev-parse <rev>^{tree}`), `archive.sha256` (`git archive --format=tar --prefix=online/ <rev> | sha256sum`), `sources.engine.tree` (`git rev-parse <rev>:engine`) and `externals.list_sha256` (`sha256sum engine/download.lst`). Update `sources.translations` the same way, with `--prefix=translations/`.
 4. For a new base image or Node.js, take digests from `docker buildx imagetools inspect --raw` and from Node's `SHASUMS256.txt`. Move `apt.snapshot` to a date after the base image.
 5. `make prepare`. A patch that no longer applies stops it. Refresh the patch: apply it by hand in `.work/src/online`, then `git diff` into `patches/`. Keep each patch small, with its description and licence at the top.
 6. Read upstream's changes to `coolwsd.xml.in` and `configure.ac` for new external services, update checks or branding switches. Write down what you found in `docs/evidence/<version>/`.
