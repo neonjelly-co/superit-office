@@ -82,17 +82,36 @@ need_mem_gib=$(((10 + 7 * jobs + 9) / 10))
   warn "$jobs compile jobs need about $need_mem_gib GiB: the engine build may run out of memory; set SIO_JOBS=$(((mem_gib * 10 - 10) / 7)) or lower"
 
 # Free space where Docker keeps images and build cache, measured from inside a container (Docker Desktop's VM).
+# On a Mac that figure is not the limit: Docker Desktop's disk is a sparse file on the Mac's own disk, and the VM sees
+# its full size (hundreds of GB) however little the Mac has left. When the Mac's disk fills, the VM's disk fails, under
+# every project on this Docker. So there the check also measures the volume that holds the disk image
+# (SIO_DOCKER_DISK_DIR, by default Docker Desktop's own location) and counts the smaller figure. BuildKit's own
+# minFreeSpace rule (build/buildkitd.toml) sees only the VM's figure, so it cannot prevent this either.
 ubuntu_ref="$(lock .base_images.ubuntu.reference)@$(lock .base_images.ubuntu.index_digest)"
+host_free_gib="$(df -Pk "$ROOT" | awk 'NR==2 {print int($4/1024/1024)}')"
+host_volume="$(df -P "$ROOT" | awk 'NR==2 {print $6}')"
 if docker image inspect "$ubuntu_ref" >/dev/null 2>&1; then
   free_kib="$(docker run --rm --network none --platform "$PLATFORM" --entrypoint df "$ubuntu_ref" -Pk / | awk 'NR==2 {print $4}')"
   free_gib=$((free_kib / 1024 / 1024))
-  echo "  disk    ${free_gib} GiB free for Docker"
+  echo "  disk    ${free_gib} GiB free for Docker, as its VM sees it"
+  disk_dir="${SIO_DOCKER_DISK_DIR:-$HOME/Library/Containers/com.docker.docker/Data/vms/0/data}"
+  if [ "$(uname -s)" = Darwin ] && [ "$(docker info --format '{{.OperatingSystem}}' 2>/dev/null)" = "Docker Desktop" ]; then
+    [ -d "$disk_dir" ] || disk_dir="$HOME"
+    mac_free_gib="$(df -Pk "$disk_dir" | awk 'NR==2 {print int($4/1024/1024)}')"
+    mac_volume="$(df -P "$disk_dir" | awk 'NR==2 {print $6}')"
+    echo "  disk    ${mac_free_gib} GiB free on the Mac's volume $mac_volume, which holds Docker Desktop's disk image"
+    [ "$mac_free_gib" -ge "$free_gib" ] || free_gib="$mac_free_gib"
+    # .cache and .work on the same volume take from the same free space.
+    if [ "$mac_volume" = "$host_volume" ]; then
+      [ "$free_gib" -ge $((MIN_DOCKER_DISK_GIB + MIN_HOST_DISK_GIB)) ] ||
+        warn "under $((MIN_DOCKER_DISK_GIB + MIN_HOST_DISK_GIB)) GiB free on $mac_volume for Docker's disk image and this checkout together: the engine build may fill the Mac's disk, and Docker's disk with it"
+    fi
+  fi
   [ "$free_gib" -ge "$MIN_DOCKER_DISK_GIB" ] || warn "under ${MIN_DOCKER_DISK_GIB} GiB free for Docker: the engine build may fill the disk"
 else
   echo "  disk    not measured: the pinned base image is not pulled yet (make fetch pulls it)"
 fi
 
-host_free_gib="$(df -Pk "$ROOT" | awk 'NR==2 {print int($4/1024/1024)}')"
 echo "  host    ${host_free_gib} GiB free under $ROOT (.cache and .work need about 15 GiB)"
 [ "$host_free_gib" -ge "$MIN_HOST_DISK_GIB" ] || warn "under ${MIN_HOST_DISK_GIB} GiB free on the host for .cache and .work"
 
