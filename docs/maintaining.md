@@ -13,6 +13,7 @@ How to build, check and update the distribution on a local machine. Nothing here
 | Memory for Docker: about 1 GiB plus 0.7 GiB per compile job | The engine's C++ compile. `SIO_JOBS` sets the jobs (default: every CPU Docker has). One AMD64 build peaked at 6.4 GiB with `SIO_JOBS=8` | `make check` warns when `SIO_JOBS` needs more than Docker has, and names a value that fits |
 | Host disk: at least 20 GiB under the checkout | `.cache` (sources, engine artifacts: about 12 GB for one platform) and `.work` (prepared trees). On Docker Desktop, Docker's own disk image is on the host disk too and grows with the builder's storage | `make check` warns below this |
 | A `superit-drive` checkout with the Office code (`DRIVE_DIR`, default `../superit-drive`) | `make test` runs the Drive's own WOPI tests and uses its stand-in storage. Go on `PATH` is optional: without it the tests run in the `golang` image of the version the Drive's `go.mod` names | `make test` |
+| For `make release` only: `gh` logged in, and `docker login ghcr.io` with a token that may write packages | Creating the release and pushing the images. gh's `read:packages` scope lets it tell a missing package from a private one | `make release VERSION=x.y.z DRY_RUN=1` |
 
 The disk and memory figures were observed in the first AMD64 build, under Rosetta on Apple silicon (`docs/evidence/build-status.md`). Record the ARM64 figures the same way after its first build, and adjust `MIN_DOCKER_DISK_GIB`, `MIN_HOST_DISK_GIB` and the per-job memory in `scripts/check-prereqs.sh` if they differ. No registry login is read by any target except `make release`.
 
@@ -27,11 +28,11 @@ The disk and memory figures were observed in the first AMD64 build, under Rosett
 | `licenses/` | Our licence text, the notice and the legal page template. All shipped in the image |
 | `build/Dockerfile` | The toolchain, engine, server and runtime stages |
 | `scripts/` | What the make targets run |
-| `test/` | The WOPI check and the compliance check fixtures |
+| `test/` | The WOPI check, the compliance check fixtures, and the release tooling tests |
 | `docs/` | Decisions, plans and the evidence records of builds and checks |
 | `.cache/` (ignored) | Verified downloads, the git cache, engine artifacts per platform and key |
 | `.work/` (ignored) | Prepared trees, build logs, candidate records, test records |
-| `dist/` (ignored) | Source archives and release evidence from `make sources` |
+| `dist/` (ignored) | Per version: source archives and evidence from `make sources`, `release-manifest.json` from `make manifest`, and `release/` from `make release` (the staged files, the journal, `record.json`) |
 
 Secrets never go into the repository. The registry login for `make release` stays in Docker's credential store.
 
@@ -46,12 +47,30 @@ Secrets never go into the repository. The registry login for `make release` stay
 5. `make test`: the WOPI checks against that image (`IMAGE=` checks another, such as the CODE baseline).
 6. `make sources`: source archive, SBOM, notices and manifest in `dist/`.
 7. `make compliance`: licence, asset and evidence checks on the image and `dist/`.
+8. `make manifest`: ties the Linux AMD64 and ARM64 candidates of one version into `dist/<version>/release-manifest.json`, or refuses. Never pushes.
+9. `make release VERSION=x.y.z`: publishes them. `DRY_RUN=1` runs every check and prints the publishing commands instead. See [release.md](release.md).
 
-`make candidate` runs 4 to 7. `make clean` removes `.work`. `make distclean` also removes `.cache` and `dist`, after which the next build compiles the engine again.
+`make candidate` runs 4 to 7. Set `VERSION` for a candidate that may be released: the version is built into the image. `make clean` removes `.work`, including the candidate and check records `make manifest` reads. `make distclean` also removes `.cache` and `dist`, after which the next build compiles the engine again.
 
 ### AMD64 on Apple silicon
 
-Docker Desktop runs AMD64 under Rosetta. The build works, slowly: about four hours of engine compile, most of it in the third-party libraries' configure scripts. Docker stops while the Mac sleeps, and a closed lid sends it to sleep: run `caffeinate -s make build ...` on mains power. The image cannot run as deployed there: Rosetta refuses seccomp filters, and the kit exits when it cannot install its own, so `make test` fails. `OFFICE_EXTRA_PARAMS=--o:security.seccomp=false make test` checks everything else and records the override; the check as deployed needs an AMD64 host (`docs/evidence/wopi-checks.md`).
+Docker Desktop runs AMD64 under Rosetta. The build works, slowly: about four hours of engine compile, most of it in the third-party libraries' configure scripts. Docker stops while the Mac sleeps, and a closed lid sends it to sleep: run `caffeinate -s make build ...` on mains power. The image cannot run as deployed there: Rosetta refuses seccomp filters, and the kit exits when it cannot install its own, so `make test` fails. `OFFICE_EXTRA_PARAMS=--o:security.seccomp=false make test` checks everything else and records the override and that the run was emulated; the check as deployed needs an AMD64 host (`docs/evidence/wopi-checks.md`).
+
+## Records
+
+Each step leaves a record that the next one checks, so `make manifest` copies facts rather than recomputing them:
+
+| Record | Written by | Holds |
+| --- | --- | --- |
+| `.work/candidate-<platform>.env` | `make build` | Image tag and ID, platform, branding, version, upstream revision, lock digest, commit and whether the checkout was dirty, engine key and whether this build compiled it, build seconds and finish time, the Docker, Buildx and BuildKit versions, builder and driver, image store, host platform, native or emulated, memory, CPUs, jobs, the command |
+| `.cache/engine/<platform>-<key>/build-record.env` | `make build`, when it compiles the engine | Compile seconds, time, native or emulated, builder, jobs, artifact size |
+| `.work/test/<run>/summary.json` | `make test` | Result, image ID, host version, whether the Drive's unit tests passed and where they ran, the coolwsd options added to the deployment's (`OFFICE_EXTRA_PARAMS`), and whether the candidate ran natively or emulated |
+| `dist/<version>/<platform>/` | `make sources` | `manifest.json` (image, commit, dirty flag, lock, upstream, engine key, archive), SBOM, components, notices, `SHA256SUMS` |
+| `.work/compliance-<image id>.json` | `make compliance` | Each check's result, and under `checked` the image, the evidence directory and the digest of its `SHA256SUMS`, whether the upstream tree and the engine configuration were checked |
+| `dist/<version>/release-manifest.json` | `make manifest` | Both platforms, from the records above |
+| `dist/<version>/release/journal`, `record.json` | `make release` | What it published so far; the index digest and release URL once it is done |
+
+`test/release/run.sh` checks `make manifest` and `make release` against generated candidates, with stand-ins for Docker, `gh` and the registry on `PATH` and a local bare repository as origin. It needs `git`, `jq`, `python3` and `make`, and touches no registry, GitHub repository or Docker daemon.
 
 ## The engine cache
 

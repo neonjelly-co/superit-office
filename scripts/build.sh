@@ -6,6 +6,9 @@
 #   SIO_JOBS          parallel compile jobs (default: all CPUs Docker has)
 #   SIO_BUILDER       the Buildx builder (default superit-office, created on first use from build/buildkitd.toml)
 #
+# Writes the candidate record .work/candidate-<platform>.env: the image, the commit and lock it was built from, the
+# builder and whether the platform ran natively, and the time taken. make manifest reads it.
+#
 # This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
 # If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 source "$(dirname "$0")/lib.sh"
@@ -47,10 +50,28 @@ common_args=(
 started=$(date +%s)
 mkdir -p "$WORK/logs"
 
+# --- What this build runs on and from, for the candidate record (make manifest reads it) ----------------------
+commit="$(git -C "$ROOT" rev-parse HEAD)"
+dirty=false
+[ -z "$(git -C "$ROOT" status --porcelain)" ] || dirty=true
+host_platform="linux/$(docker version --format '{{.Server.Arch}}')"
+execution=emulated
+[ "$host_platform" != "$PLATFORM" ] || execution=native
+# The builder this build uses (common_args), not Docker's current default.
+builder_info="$(docker buildx inspect "$builder" 2>/dev/null || true)"
+builder_desc="$(awk -F': *' '/^Name:/ {print $2; exit}' <<<"$builder_info") ($(awk -F': *' '/^Driver:/ {print $2; exit}' <<<"$builder_info"))"
+buildkit="$(awk -F': *' '/^Build[Kk]it( version)?:/ {print $2; exit}' <<<"$builder_info")"
+# With the containerd image store an image ID is its manifest digest, which a push keeps. With the classic store
+# it is the config digest. make release accepts either; the record says which one this is.
+image_store=classic
+case "$(docker info --format '{{json .DriverStatus}}' 2>/dev/null)" in *io.containerd.snapshotter*) image_store=containerd ;; esac
+
 # --- Engine: built only when no artifact exists for this key --------------------------------------------------
 if [ -f "$engine_dir/engine-version" ]; then
+  engine=cached
   log "engine for $PLATFORM: cached at ${engine_dir#$ROOT/} (key ${key:0:16}), not rebuilding"
 else
+  engine=built
   log "engine for $PLATFORM: building (key ${key:0:16}). This takes hours; log in .work/logs/engine-$PLATFORM_SLUG.log"
   rm -rf "$engine_dir.part"
   docker buildx build "${common_args[@]}" \
@@ -58,6 +79,15 @@ else
     --output "type=local,dest=$engine_dir.part" \
     "$ROOT" 2>&1 | tee "$WORK/logs/engine-$PLATFORM_SLUG.log"
   [ "${PIPESTATUS[0]}" = 0 ] || die "engine build failed; see .work/logs/engine-$PLATFORM_SLUG.log"
+  # Kept with the artifact, because later builds reuse it and only this one knows what compiling it took.
+  {
+    echo "seconds=$(($(date +%s) - started))"
+    echo "built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    echo "execution=$execution"
+    echo "builder=$builder_desc"
+    echo "jobs=${SIO_JOBS:-all}"
+    echo "artifact_kib=$(du -sk "$engine_dir.part" | cut -f1)"
+  } >"$engine_dir.part/build-record.env"
   mv "$engine_dir.part" "$engine_dir"
 fi
 
@@ -105,8 +135,26 @@ arch="$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$tag")"
   echo "id=$id"
   echo "platform=$arch"
   echo "branding=$BRANDING"
+  echo "version=$VERSION"
   echo "online_revision=$ONLINE_REV"
+  echo "lock_sha256=$(sha256_of "$LOCK")"
+  echo "distribution_commit=$commit"
+  echo "distribution_dirty=$dirty"
   echo "engine_key=$key"
+  echo "engine=$engine"
   echo "seconds=$(($(date +%s) - started))"
+  echo "built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  echo "execution=$execution"
+  echo "host_platform=$host_platform"
+  echo "image_store=$image_store"
+  echo "docker=$(docker version --format '{{.Server.Version}}')"
+  echo "docker_platform=$(docker version --format '{{.Server.Platform.Name}}' 2>/dev/null || true)"
+  echo "buildx=$(docker buildx version | cut -d' ' -f2)"
+  echo "builder=$builder_desc"
+  echo "buildkit=$buildkit"
+  echo "docker_memory_bytes=$(docker info --format '{{.MemTotal}}')"
+  echo "docker_cpus=$(docker info --format '{{.NCPU}}')"
+  echo "jobs=${SIO_JOBS:-all}"
+  echo "command=make build PLATFORM=$PLATFORM BRANDING=$BRANDING VERSION=$VERSION${SIO_JOBS:+ SIO_JOBS=$SIO_JOBS}"
 } | tee "$WORK/candidate-$PLATFORM_SLUG$suffix.env"
 log "built $tag ($id) in $(($(date +%s) - started)) s. Nothing was pushed."

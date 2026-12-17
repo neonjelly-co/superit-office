@@ -4,13 +4,13 @@
 
 | Issue | Step | State |
 | --- | --- | --- |
-| #2 | Repository layout, lock format, make targets | **Done.** `make check`, `fetch` and `prepare` run from a clean checkout with no registry login. `make release` refuses (not implemented). Hosted workflows: none |
+| #2 | Repository layout, lock format, make targets | **Done.** `make check`, `fetch` and `prepare` run from a clean checkout with no registry login. Hosted workflows: none |
 | #3 | Unbranded build from pinned sources | **Built for AMD64, under emulation** (below). `make build BRANDING=none` compiled the engine and the server from the locked sources into `superit-office:unbranded-38e5d6ebeb-linux-amd64`. The engine cache survives a change to the browser client. Open: the image runs as deployed only on an AMD64 host (Rosetta refuses seccomp filters, below), and the build has not been repeated from a fresh clone |
 | #4 | WOPI checks with Superit Drive | **Candidate checked under emulation** (`wopi-checks.md`). With the kit's seccomp lockdown made non-fatal, the AMD64 candidate passes all 15 checks. As deployed it fails on Apple silicon, as it should. A run on an AMD64 host is still due |
 | #5 | Branding, external requests | **Implemented, not built.** Branding assets, the favicon patch, the legal page, the About dialog links, EULA removal and the `brandProductURL` fix are in the build. External-request review: `../compliance-exceptions.md`. Needs a built image to inspect, and the WOPI checks repeated |
 | #6 | Source archive, notices, licence checks | **Implemented.** The compliance check fails the bad fixture and the stock CODE image, and passes the good fixture (`test/compliance/run.sh`). `make sources` writes the archive, SBOM, notices, manifest and checksums. It needs a built candidate to run |
-| #7 | AMD64 and ARM64 candidates | AMD64 unbranded built (#3). ARM64 not built |
-| #8 | Publish 0.1.0 | Not started. `make release` refuses until it is implemented |
+| #7 | AMD64 and ARM64 candidates | AMD64 unbranded built (#3). ARM64 not built. **Tooling implemented:** `make manifest` ties both candidates into `dist/<version>/release-manifest.json` and refuses missing, failed, stale or mismatched evidence (`test/release/run.sh`). Needs both candidates built as `VERSION=0.1.0` |
+| #8 | Publish 0.1.0 | **Tooling implemented, nothing published.** `make release VERSION=0.1.0` and its dry run are tested against stand-ins for Docker, GitHub and the registry (`test/release/run.sh`). Needs the release manifest of #7 |
 | #9 | Switch Drive and deployments | Not started: needs the published image |
 
 ## First compile: the unbranded AMD64 candidate
@@ -78,4 +78,11 @@ The engine tree layer came from cache; the online stage ran again (configure 107
 | `test/compliance/run.sh` | Bad fixture fails all 6 checks, good fixture passes all 6 |
 | `IMAGE=collabora/code:26.04.6.2.1 make compliance` | Fails as expected: no Superit notices, EULA present, CODE name, upstream theme images by hash, upstream branding files. It loads nothing from other hosts by itself |
 
-Next: the WOPI checks of this image on an AMD64 host without the seccomp override; `make candidate` (branded build, sources, compliance); then the ARM64 build, natively.
+Next: the WOPI checks of this image on an AMD64 host without the seccomp override, then, from one commit:
+
+```
+make candidate VERSION=0.1.0                        # #5/#6: branded build, WOPI checks, sources, compliance
+make candidate PLATFORM=linux/arm64 VERSION=0.1.0   # #7: same sources, second platform
+make manifest VERSION=0.1.0                         # #7: both platforms in one release manifest
+make release VERSION=0.1.0 DRY_RUN=1                # #8: every check, nothing published
+```

@@ -8,7 +8,8 @@
 #   OFFICE_EXTRA_PARAMS  coolwsd options added to the deployment's, recorded in the run's summary. Only for a host
 #                that cannot run the image as deployed: under Rosetta (an AMD64 image on Apple silicon) the kit cannot
 #                install its seccomp filter and exits, so such a run needs --o:security.seccomp=false. It checks the
-#                WOPI behaviour, not the kit's lockdown; a release check runs without it
+#                WOPI behaviour, not the kit's lockdown. The summary records the options and whether the run was
+#                native or emulated; make manifest never counts such a run as a pass as deployed (docs/release.md)
 #
 # What it starts, all on one fresh Docker network, all removed afterwards:
 #   office   the candidate, configured with the same environment the Superit daemon gives superit-office-1
@@ -58,6 +59,11 @@ log "candidate $IMAGE ($image_platform, ${image_id:7:12})"
 log "host      $drive_digest"
 extra="${OFFICE_EXTRA_PARAMS:-}"
 [ -z "$extra" ] || log "added to the deployment's coolwsd options: $extra (recorded in the summary)"
+# Whether this Docker runs the candidate natively or emulated, for the summary: make manifest accepts an added option
+# only for an emulated run (see docs/release.md).
+host_platform="linux/$(docker version --format '{{.Server.Arch}}')"
+execution=emulated
+[ "$host_platform" != "$image_platform" ] || execution=native
 
 failed=0
 
@@ -88,8 +94,10 @@ log "Drive's WOPI unit tests (superit-drive ${drive_rev:0:10}, $go_where)"
 # checkout without the Office code (a branch from before it) cannot pass.
 if go_run >"$report_dir/drive-unit.log" 2>&1 && ! grep -q 'no tests to run' "$report_dir/drive-unit.log"; then
   echo "  PASS  ${go_test[*]} ($(grep -c '^--- PASS' "$report_dir/drive-unit.log") tests)"
+  drive_unit=pass
 else
   echo "  FAIL  Drive's WOPI unit tests (does $DRIVE_DIR have the Office code?); see ${report_dir#$ROOT/}/drive-unit.log"
+  drive_unit=fail
   failed=1
 fi
 
@@ -181,10 +189,15 @@ docker logs "$run_id-office" 2>&1 | sed -E 's/(access_token=)[^&" ]+/\1<redacted
 
 result=pass
 [ "$failed" = 0 ] || result=fail
+# candidate.extra_params_added is empty for a run as deployed. make manifest reads it, with candidate.execution.
 jq -n --arg image "$IMAGE" --arg id "$image_id" --arg platform "$image_platform" --arg extra "$extra" \
-  --arg drive "$drive_digest" --arg drive_rev "$drive_rev" --arg go "$go_where" --arg result "$result" \
-  --arg when "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-  '{when: $when, candidate: {image: $image, id: $id, platform: $platform, extra_params_added: $extra}, host: {image: $drive, checkout: $drive_rev, unit_tests_go: $go}, result: $result}' \
+  --arg execution "$execution" --arg host_platform "$host_platform" \
+  --arg drive "$drive_digest" --arg drive_rev "$drive_rev" --arg drive_unit "$drive_unit" --arg go "$go_where" \
+  --arg result "$result" --arg when "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  '{when: $when,
+    candidate: {image: $image, id: $id, platform: $platform, extra_params_added: $extra,
+                execution: $execution, host_platform: $host_platform},
+    host: {image: $drive, checkout: $drive_rev, unit_tests: $drive_unit, unit_tests_go: $go}, result: $result}' \
   >"$report_dir/summary.json"
 log "result: $result (record in ${report_dir#$ROOT/})"
 [ "$failed" = 0 ]
