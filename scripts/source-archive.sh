@@ -53,7 +53,9 @@ if [ -f "$archive" ]; then
   tar -tf "$archive" | sed -n 's|^engine-externals/||p' | grep -v '^$' | LC_ALL=C sort >"$stage/have"
   cut -d' ' -f3 "$engine_dir/externals.sha256" | LC_ALL=C sort >"$stage/need"
   missing="$(comm -13 "$stage/have" "$stage/need")"
-  [ -z "$missing" ] || die "the source archive lacks tarballs $PLATFORM used: $missing. Remove $archive and run make sources for every platform."
+  # Both platforms' engines fetch the same tarballs (docs/evidence/build-status.md compares the lists). Should they
+  # differ, rewriting the archive would not help: it is written from one platform's list. The archive would need both.
+  [ -z "$missing" ] || die "the source archive lacks tarballs $PLATFORM used: $missing. The platforms' engines used different third-party tarballs, and the archive holds only those of the platform that wrote it. scripts/source-archive.sh must take both platforms' lists before this version can be released."
 else
   log "writing $(basename "$archive")"
   cp "$ONLINE_TARBALL" "$stage/upstream/online-$ONLINE_REV.tar"
