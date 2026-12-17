@@ -34,7 +34,7 @@
       "externals": {
         "list": "engine/download.lst",
         "list_sha256": "323eb5fb95b4f048d102666291bb956bf0ea5d5d5687434676504be04c76aba9",
-        "origin": "https://dev-www.libreoffice.org/src/",
+        "origin": "https://gerrit.collaboraoffice.com/src/, and /extern/ for prebuilt files such as the OpenSymbol font, as engine/Makefile.fetch names them",
         "verification": "Each tarball is checked against its SHA-256 in download.lst by the engine's own fetch step. The tarballs a build used are listed in the engine artifact (externals.sha256)."
       }
     },
