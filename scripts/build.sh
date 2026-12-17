@@ -87,6 +87,11 @@ else
     echo "builder=$builder_desc"
     echo "jobs=${SIO_JOBS:-all}"
     echo "artifact_kib=$(du -sk "$engine_dir.part" | cut -f1)"
+    # ccache's hits of each compile step that ran (the third-party libraries, then the rest), from the build log.
+    # A step taken from BuildKit's layer cache prints none.
+    echo "ccache_hits=$(awk '/ Cacheable calls:/ {want = 1; next}
+      want && / Hits:/ {sub(/.* Hits: */, ""); gsub(/  +/, " "); printf "%s%s", sep, $0; sep = "; "; want = 0}' \
+      "$WORK/logs/engine-$PLATFORM_SLUG.log")"
   } >"$engine_dir.part/build-record.env"
   mv "$engine_dir.part" "$engine_dir"
 fi
