@@ -5,6 +5,10 @@
 #   DRIVE_IMAGE  the Drive release to check against (default below; its digest is recorded)
 #   DRIVE_DIR    a superit-drive checkout with the Office code, for its stand-in WebDAV storage and its own WOPI unit
 #                tests (default ../superit-drive). Go on PATH is optional
+#   OFFICE_EXTRA_PARAMS  coolwsd options added to the deployment's, recorded in the run's summary. Only for a host
+#                that cannot run the image as deployed: under Rosetta (an AMD64 image on Apple silicon) the kit cannot
+#                install its seccomp filter and exits, so such a run needs --o:security.seccomp=false. It checks the
+#                WOPI behaviour, not the kit's lockdown; a release check runs without it
 #
 # What it starts, all on one fresh Docker network, all removed afterwards:
 #   office   the candidate, configured with the same environment the Superit daemon gives superit-office-1
@@ -52,6 +56,8 @@ image_platform="$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$IM
 
 log "candidate $IMAGE ($image_platform, ${image_id:7:12})"
 log "host      $drive_digest"
+extra="${OFFICE_EXTRA_PARAMS:-}"
+[ -z "$extra" ] || log "added to the deployment's coolwsd options: $extra (recorded in the summary)"
 
 failed=0
 
@@ -101,12 +107,12 @@ EOF
 
 # The same settings the Superit deployment gives its Office container (aliasgroup1, server_name, extra_params),
 # except TLS: this local check speaks plain http, so ssl.termination is off and server_name is the published port.
-docker run -d --name "$run_id-office" --network "$net" --network-alias office \
+docker run -d --name "$run_id-office" --network "$net" --network-alias office --platform "$image_platform" \
   -p "127.0.0.1:$office_port:9980" \
   -e aliasgroup1=http://drive:8081 \
   -e "server_name=127.0.0.1:$office_port" \
   -e DONT_GEN_SSL_CERT=true \
-  -e "extra_params=--o:ssl.enable=false --o:net.frame_ancestors=http://127.0.0.1:$drive_port --o:admin_console.enable=false --o:home_mode.enable=false --o:logging.level=warning --o:num_prespawn_children=1" \
+  -e "extra_params=--o:ssl.enable=false --o:net.frame_ancestors=http://127.0.0.1:$drive_port --o:admin_console.enable=false --o:home_mode.enable=false --o:logging.level=warning --o:num_prespawn_children=1${extra:+ $extra}" \
   "$IMAGE" >/dev/null
 
 docker run -d --name "$run_id-drive" --network "$net" --network-alias drive \
@@ -124,15 +130,26 @@ docker run -d --name "$run_id-drive" --network "$net" --network-alias drive \
   -e DRIVE_WOPI_LISTEN=:8081 -e DRIVE_WOPI_ADDRESS=http://drive:8081 \
   "$DRIVE_IMAGE" >/dev/null
 
+# Each request has its own time limit: a server that accepts connections but never answers (coolwsd waiting for a
+# document process that cannot start) must fail the run, not hang it.
 log "waiting for the candidate to answer"
-for _ in $(seq 1 90); do
-  curl -fsS -o /dev/null "http://127.0.0.1:$office_port/hosting/discovery" 2>/dev/null && break
+answered=0
+deadline=$((SECONDS + 180))
+while [ "$SECONDS" -lt "$deadline" ]; do
+  if curl -fsS --max-time 5 -o /dev/null "http://127.0.0.1:$office_port/hosting/discovery" 2>/dev/null; then
+    answered=1
+    break
+  fi
   if [ "$(docker inspect -f '{{.State.Running}}' "$run_id-office")" != true ]; then
     docker logs "$run_id-office" 2>&1 | tail -20 >"$report_dir/office.log"
     die "the candidate exited at start; see ${report_dir#$ROOT/}/office.log"
   fi
   sleep 2
 done
+if [ "$answered" = 0 ]; then
+  echo "  FAIL  the candidate did not answer /hosting/discovery within 180 s; see ${report_dir#$ROOT/}/office-problems.log"
+  failed=1
+fi
 
 # The WOPI listener must stay private: published ports of the Drive are its web port only.
 published="$(docker port "$run_id-drive" | cut -d/ -f1 | sort -u | tr '\n' ' ')"
@@ -143,25 +160,31 @@ else
   failed=1
 fi
 
-python3 -I "$ROOT/test/wopi_check.py" \
-  --office-url "http://127.0.0.1:$office_port" \
-  --drive-url "http://127.0.0.1:$drive_port" \
-  --wopi-address http://drive:8081 \
-  --member check-member --outsider check-outsider \
-  --report "$report_dir/wopi-check.json" \
-  --save-discovery "$report_dir/discovery.xml" || failed=1
+if [ "$answered" = 1 ]; then
+  python3 -I "$ROOT/test/wopi_check.py" \
+    --office-url "http://127.0.0.1:$office_port" \
+    --drive-url "http://127.0.0.1:$drive_port" \
+    --wopi-address http://drive:8081 \
+    --member check-member --outsider check-outsider \
+    --report "$report_dir/wopi-check.json" \
+    --save-discovery "$report_dir/discovery.xml" || failed=1
+fi
 
-# Logs for diagnosis. The Drive and the candidate log no tokens at these levels; scrub anyway.
+# Logs for diagnosis. The Drive and the candidate log no tokens at these levels; scrub anyway. coolwsd logs at trace
+# level until its first document process is up, so the tail of a failed start is only its waiting: keep every
+# warning, error and fatal line of the candidate as well.
 for c in office drive; do
   docker logs "$run_id-$c" 2>&1 | sed -E 's/(access_token=)[^&" ]+/\1<redacted>/g' | tail -200 >"$report_dir/$c.log" || true
 done
+docker logs "$run_id-office" 2>&1 | sed -E 's/(access_token=)[^&" ]+/\1<redacted>/g' | grep -E ' (WRN|ERR|FTL) ' \
+  >"$report_dir/office-problems.log" || true
 
 result=pass
 [ "$failed" = 0 ] || result=fail
-jq -n --arg image "$IMAGE" --arg id "$image_id" --arg platform "$image_platform" \
+jq -n --arg image "$IMAGE" --arg id "$image_id" --arg platform "$image_platform" --arg extra "$extra" \
   --arg drive "$drive_digest" --arg drive_rev "$drive_rev" --arg go "$go_where" --arg result "$result" \
   --arg when "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-  '{when: $when, candidate: {image: $image, id: $id, platform: $platform}, host: {image: $drive, checkout: $drive_rev, unit_tests_go: $go}, result: $result}' \
+  '{when: $when, candidate: {image: $image, id: $id, platform: $platform, extra_params_added: $extra}, host: {image: $drive, checkout: $drive_rev, unit_tests_go: $go}, result: $result}' \
   >"$report_dir/summary.json"
 log "result: $result (record in ${report_dir#$ROOT/})"
 [ "$failed" = 0 ]

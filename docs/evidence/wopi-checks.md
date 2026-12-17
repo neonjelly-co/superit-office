@@ -28,6 +28,14 @@ The run's record goes to `.work/test/<run>/`: `summary.json` (candidate image ID
 
 `make test` checks the last local candidate for `PLATFORM` (`.work/candidate-<platform>.env`, written by `make build`). `IMAGE=<image> make test` checks any local image. This leaves the published defaults of Drive and the Superit daemon untouched. In a Drive Compose setup, replace `image: collabora/code:26.04.6.2.1` with the candidate tag on the local machine only. Do not commit that change before the image is published (issue #9).
 
+`DRIVE_DIR` must be a Drive checkout that has the Office code (`internal/office`). The runs below used `f422c39b2eda`, the commit of the baseline run. A checkout without it used to pass the unit-test step with "no tests to run"; that now fails.
+
+### Under emulation
+
+On Apple silicon, Docker Desktop runs an AMD64 image under Rosetta, which refuses every seccomp filter: `prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER)` returns `EINVAL` even for a filter that allows everything (a static AMD64 probe fails, the same probe built for ARM64 succeeds). The document process (kit) locks itself down with such a filter and, as configured by default, exits when it cannot (`COKit seccomp security lockdown failed. Exiting.`). coolwsd then waits for a kit forever and never answers. `make test` fails, as it must; it now gives up after 180 s and keeps every warning and error of the candidate in `office-problems.log`.
+
+`OFFICE_EXTRA_PARAMS=--o:security.seccomp=false make test` runs the same checks with upstream's switch that makes the failed lockdown non-fatal. The summary records the added options (`candidate.extra_params_added`). Such a run checks the WOPI behaviour of the build, not the kit's syscall filter. An AMD64 image passes as deployed only on an AMD64 host; that run is still due.
+
 ## Coverage gaps (reported, not filled, as #4 asks)
 
 - **No browser.** Rendering, the interface, collaborative editing between two people, and a browser save and reopen are not tested. The websocket client stands in for the browser's protocol only.
