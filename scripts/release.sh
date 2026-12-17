@@ -513,9 +513,13 @@ step_revisions() {
 }
 
 write_notes() {
-  local a b
+  local a b checks
   a="$(pvar digest linux/amd64)"
   b="$(pvar digest linux/arm64)"
+  # How each platform passed the WOPI checks: as deployed, or under emulation with an option the manifest accepted.
+  checks="$(jq -r '.platforms | to_entries[] | .key as $p | .value.wopi |
+    if .as_deployed then "- \($p): passed as deployed (\(.execution // "native or emulated, not recorded")), and the licence and asset checks."
+    else "- \($p): passed only under emulation, with \(.extra_params_added | map("`" + . + "`") | join(" ")) added to the deployment'"'"'s options (accepted by `\(.accepted_by)`), and the licence and asset checks. It has not been checked as deployed on a \($p) host." end' "$manifest")"
   cat >"$rel/notes.md" <<EOF
 Superit Office $version, built from Collabora Online $(mf .upstream.tag) (revision $(mf .upstream.revision | cut -c1-10)) and its LibreOffice-based office core, from the sources in \`sources.lock.json\` at $tag.
 
@@ -542,7 +546,11 @@ One image index for two platforms, with no \`latest\` tag:
 - \`$P-revisions.json\`: the source tag and commit, the upstream revision, the lock, and every image digest.
 - \`SHA256SUMS\`: checksums of every file above.
 
-Both platform images passed the WOPI checks against Superit Drive and the automated licence and asset checks before publication. Those checks are not a legal opinion.
+Before publication, against Superit Drive's WOPI checks and the automated licence and asset checks:
+
+$checks
+
+The licence and asset checks are not a legal opinion.
 EOF
 }
 

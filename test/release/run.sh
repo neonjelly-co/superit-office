@@ -30,7 +30,7 @@ for t in docker gh curl; do
   [ "$(command -v "$t")" = "$tmp/bin/$t" ] || { echo "error: the fake $t is not first on PATH; stopping" >&2; exit 1; }
 done
 unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN GH_HOST SIO_CACHE SIO_WORK SIO_RESUME DRY_RUN \
-  VERSION PLATFORM BRANDING IMAGE EVIDENCE SIO_ALLOW_DIRTY SIO_JOBS FAKE_FAIL FAKE_BUILD_SALT
+  VERSION PLATFORM BRANDING IMAGE EVIDENCE SIO_ALLOW_DIRTY SIO_JOBS FAKE_FAIL FAKE_BUILD_SALT SIO_ACCEPT_EMULATED_WOPI
 export GH_CONFIG_DIR="$tmp/gh" DOCKER_CONFIG="$tmp/docker"
 export SIO_IMAGE_REPO=ghcr.invalid/example-org/superit-office SIO_GITHUB_REPO=example-org/superit-office
 export FAKE_SOURCE_URL="https://github.com/$SIO_GITHUB_REPO"
@@ -107,17 +107,20 @@ make_rootfs() {
 }
 
 wopi_runs=0
-# fake_wopi_run <platform> <pass|fail>: the record make test writes, without the containers it starts.
+# fake_wopi_run <platform> <pass|fail> [options added] [native|emulated]: the record make test writes, without the
+# containers it starts. The fake Docker host is linux/arm64, so by default amd64 runs emulated and arm64 natively.
 fake_wopi_run() {
-  local slug="${1//\//-}" dir
+  local slug="${1//\//-}" dir exec="${4:-}"
+  [ -n "$exec" ] || { [ "$1" = linux/arm64 ] && exec=native || exec=emulated; }
   wopi_runs=$((wopi_runs + 1))
   dir="$fx/.work/test/sio-test-17660000$(printf '%02d' "$wopi_runs")-1"
   mkdir -p "$dir"
   jq -n --arg image "$(env_get "$slug" tag)" --arg id "$(env_get "$slug" id)" --arg platform "$1" --arg result "$2" \
-    --arg when "2026-12-16T12:$(printf '%02d' "$wopi_runs"):00Z" \
-    '{when: $when, candidate: {image: $image, id: $id, platform: $platform},
+    --arg extra "${3:-}" --arg exec "$exec" --arg when "2026-12-16T12:$(printf '%02d' "$wopi_runs"):00Z" \
+    '{when: $when, candidate: {image: $image, id: $id, platform: $platform, extra_params_added: $extra,
+                               execution: $exec, host_platform: "linux/arm64"},
       host: {image: "ghcr.io/neonjelly-co/superit-drive@sha256:63ddf0bc00ad4f79892a85c9548e7018d0a93f4e0b4301d5d5368e11abd4dee8",
-             checkout: "fixture", unit_tests: "pass"}, result: $result}' >"$dir/summary.json"
+             checkout: "fixture", unit_tests: "pass", unit_tests_go: "go1.27.4"}, result: $result}' >"$dir/summary.json"
   jq -n '{ok: true, checks: [range(15) | {check: "check \(.)", ok: true, detail: ""}]}' >"$dir/wopi-check.json"
   echo "$dir"
 }
@@ -167,6 +170,39 @@ docker tag "$(env_get linux-arm64 id)" "$arm64_tag"
 git -C "$fx" commit -q --allow-empty -m "a commit after the build"
 expect 1 "but the checkout is at" manifest
 git -C "$fx" reset -q --hard HEAD~1
+
+section "make manifest never counts a WOPI run with options added as a pass as deployed"
+seccomp_off=--o:security.seccomp=false
+accept() { in_repo env VERSION=0.1.0 SIO_ACCEPT_EMULATED_WOPI="$1" scripts/release-manifest.sh "${@:2}"; }
+# The amd64 candidate checked under emulation with the kit's seccomp lockdown made non-fatal, as on Apple silicon.
+fake_wopi_run linux/amd64 pass "$seccomp_off" >/dev/null
+expect 1 "accept the emulated run for this release with SIO_ACCEPT_EMULATED_WOPI=linux/amd64" manifest
+expect 1 "accept the emulated run for this release with SIO_ACCEPT_EMULATED_WOPI=linux/amd64" accept linux/arm64
+expect 1 "accept the emulated run for this release with SIO_ACCEPT_EMULATED_WOPI=linux/amd64" accept 1
+other_option="$(fake_wopi_run linux/amd64 pass "$seccomp_off --o:security.capabilities=false")"
+expect 1 "Only --o:security.seccomp=false, which emulation needs, can be acknowledged" accept linux/amd64
+rm -rf "$other_option"
+native_run="$(fake_wopi_run linux/amd64 pass "$seccomp_off" native)"
+expect 1 "Only an emulated run may add an option" accept linux/amd64
+rm -rf "$native_run"
+arm64_override="$(fake_wopi_run linux/arm64 pass "$seccomp_off")"
+expect 1 "but linux/arm64 was built natively. A native platform must pass as deployed" accept "linux/amd64 linux/arm64"
+rm -rf "$arm64_override"
+old_record="$(fake_wopi_run linux/arm64 pass)"
+jq 'del(.candidate.extra_params_added)' "$old_record/summary.json" >"$tmp/summary.json" && mv "$tmp/summary.json" "$old_record/summary.json"
+expect 1 "does not record whether options were added" accept linux/amd64
+rm -rf "$old_record"
+expect 0 "wrote dist/0.1.0/release-manifest.json" accept linux/amd64
+jq -e '.platforms["linux/amd64"].wopi | .result == "pass-with-override" and .as_deployed == false
+    and .extra_params_added == ["--o:security.seccomp=false"] and .execution == "emulated"
+    and .accepted_by == "SIO_ACCEPT_EMULATED_WOPI=linux/amd64" and .latest_as_deployed.result == "pass"' \
+  "$fx/dist/0.1.0/release-manifest.json" >/dev/null || { echo "FAIL: the amd64 WOPI record"; jq '.platforms["linux/amd64"].wopi' "$fx/dist/0.1.0/release-manifest.json"; exit 1; }
+jq -e '.platforms["linux/arm64"].wopi | .result == "pass" and .as_deployed == true and .extra_params_added == [] and .accepted_by == null' \
+  "$fx/dist/0.1.0/release-manifest.json" >/dev/null || { echo "FAIL: the arm64 WOPI record"; jq '.platforms["linux/arm64"].wopi' "$fx/dist/0.1.0/release-manifest.json"; exit 1; }
+echo "  ok   linux/amd64 WOPI pass-with-override (--o:security.seccomp=false, emulated, accepted), linux/arm64 pass as deployed"
+expect 1 "accept the emulated run for this release" manifest --check
+# From here on the release goes ahead as this machine's would: amd64 accepted under emulation, arm64 as deployed.
+export SIO_ACCEPT_EMULATED_WOPI=linux/amd64
 
 section "make manifest ties both platforms together"
 expect 0 "wrote dist/0.1.0/release-manifest.json" in_repo make -s manifest VERSION=0.1.0
@@ -270,6 +306,11 @@ jq -e --arg idx "$idx" '.image.digest == $idx and (.release_url | test("/release
 echo "  ok   dist/0.1.0/release/record.json: $(jq -c '{digest: .image.digest[0:19], release_url}' "$fx/dist/0.1.0/release/record.json")"
 ! grep -q '^OVERWRITE' "$FAKE_STATE/calls.log" || { echo "FAIL: something was overwritten"; grep '^OVERWRITE' "$FAKE_STATE/calls.log"; exit 1; }
 echo "  ok   no tag, image or release file was ever overwritten"
+
+grep -qF -- "- linux/amd64: passed only under emulation, with \`--o:security.seccomp=false\` added" "$fx/dist/0.1.0/release/notes.md" &&
+  grep -qF -- "- linux/arm64: passed as deployed (native)" "$fx/dist/0.1.0/release/notes.md" ||
+  { echo "FAIL: the release notes do not say how each platform passed"; cat "$fx/dist/0.1.0/release/notes.md"; exit 1; }
+echo "  ok   the release notes say linux/amd64 passed only under emulation with the option, linux/arm64 as deployed"
 
 section "a released version is never published again"
 expect 3 "is released already" release 0.1.0

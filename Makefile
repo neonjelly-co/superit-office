@@ -6,10 +6,12 @@
 #   VERSION=x.y.z the version a candidate is built as, and the one make manifest and make release work on
 #   IMAGE=<image> for make test, to check another image (the CODE baseline, for example)
 #   DRY_RUN=1 for make release: every check, and the publishing commands printed instead of run
+#   SIO_ACCEPT_EMULATED_WOPI=linux/amd64 for make manifest and make release: accept that platform's WOPI pass under
+#   emulation with --o:security.seccomp=false (docs/release.md). Never needed for a platform checked as deployed
 
 PLATFORM ?= linux/amd64
 BRANDING ?= superit
-export PLATFORM BRANDING VERSION DRY_RUN
+export PLATFORM BRANDING VERSION DRY_RUN SIO_ACCEPT_EMULATED_WOPI
 
 .PHONY: help check fetch prepare build test sources compliance candidate manifest release clean distclean
 

@@ -118,9 +118,11 @@ check_platform() {
     bad "$evrel/SHA256SUMS and manifest.json name different source archives. Run $sources"
   [ -f "$ev/$archive_rel" ] || bad "the source archive $archive_rel is missing. Run make sources for both platforms"
 
-  # The latest WOPI check of this image passed
+  # The latest WOPI check of this image passed. Also the latest run as deployed (nothing added), if it was not that
   run_file=""
   run_when=""
+  deployed_file=""
+  deployed_when=""
   for s in "$WORK"/test/*/summary.json; do
     [ -f "$s" ] || continue
     [ "$(jq -r .candidate.id "$s")" = "$id" ] || continue
@@ -129,11 +131,51 @@ check_platform() {
       run_file="$s"
       run_when="$w"
     fi
+    if [ "$(jq -r '.candidate.extra_params_added // "unrecorded"' "$s")" = "" ] &&
+      { [ -z "$deployed_file" ] || ! [[ "$w" < "$deployed_when" ]]; }; then
+      deployed_file="$s"
+      deployed_when="$w"
+    fi
   done
   [ -n "$run_file" ] || bad "no WOPI check of image $id in .work/test. Run make test PLATFORM=$p"
   [ "$(jq -r .result "$run_file")" = pass ] || bad "the latest WOPI check of $id failed (${run_file#$ROOT/}). Run make test PLATFORM=$p once it is fixed"
   wopi_checks=""
   [ ! -f "$(dirname "$run_file")/wopi-check.json" ] || wopi_checks="$(jq '.checks | length' "$(dirname "$run_file")/wopi-check.json")"
+
+  # As deployed, or with options added to the deployment's (make test's OFFICE_EXTRA_PARAMS). An added option is never
+  # counted as a pass as deployed. Only one is accepted at all: --o:security.seccomp=false, which an emulated AMD64
+  # image needs on Apple silicon because Rosetta refuses every seccomp filter. It is accepted when the candidate was
+  # built emulated, the run itself was emulated, and SIO_ACCEPT_EMULATED_WOPI names the platform. A native platform
+  # must pass with nothing added. The manifest then says pass-with-override and keeps the options.
+  jq -e '.candidate | has("extra_params_added")' "$run_file" >/dev/null ||
+    bad "the latest WOPI check of $id (${run_file#$ROOT/}) does not record whether options were added to the deployment's (an older make test wrote it). Run make test PLATFORM=$p"
+  added="$(jq -r .candidate.extra_params_added "$run_file" | awk '{$1 = $1; print}')"
+  run_exec="$(jq -r '.candidate.execution // ""' "$run_file")"
+  wopi_result=pass
+  accepted_by=""
+  if [ -n "$added" ]; then
+    [ "$(r execution)" = emulated ] ||
+      bad "the latest WOPI check of $id added '$added' to the deployment's options, but $p was built natively. A native platform must pass as deployed: run make test PLATFORM=$p without OFFICE_EXTRA_PARAMS"
+    [ "$run_exec" = emulated ] ||
+      bad "the latest WOPI check of $id added '$added' to the deployment's options and ran ${run_exec:-without saying whether it was emulated}. Only an emulated run may add an option: run make test PLATFORM=$p without OFFICE_EXTRA_PARAMS"
+    [ "$added" = "--o:security.seccomp=false" ] ||
+      bad "the latest WOPI check of $id added '$added' to the deployment's options. Only --o:security.seccomp=false, which emulation needs, can be acknowledged: run make test PLATFORM=$p as deployed, or with that option alone"
+    case " ${SIO_ACCEPT_EMULATED_WOPI//,/ } " in
+      *" $p "*) accepted_by="SIO_ACCEPT_EMULATED_WOPI=$p" ;;
+      *) bad "the latest WOPI check of $id passed only with --o:security.seccomp=false, under emulation, which is not a pass as deployed. Check it as deployed on a $p host (make test PLATFORM=$p), or accept the emulated run for this release with SIO_ACCEPT_EMULATED_WOPI=$p" ;;
+    esac
+    wopi_result=pass-with-override
+  fi
+  d_result=""
+  d_run=""
+  d_when=""
+  d_exec=""
+  if [ -n "$deployed_file" ]; then
+    d_result="$(jq -r .result "$deployed_file")"
+    d_run="${deployed_file#$ROOT/}"
+    d_when="$deployed_when"
+    d_exec="$(jq -r '.candidate.execution // ""' "$deployed_file")"
+  fi
 
   # The compliance checks passed on this image, this evidence as it is now, the upstream tree and this engine build
   rep="$WORK/compliance-${id:7:12}.json"
@@ -174,6 +216,8 @@ check_platform() {
     --arg s_sums "$(sha256_of "$ev/SHA256SUMS")" \
     --arg w_run "${run_file#$ROOT/}" --arg w_when "$run_when" --arg w_host "$(jq -r .host.image "$run_file")" \
     --arg w_unit "$(jq -r '.host.unit_tests // ""' "$run_file")" --arg w_checks "$wopi_checks" \
+    --arg w_result "$wopi_result" --arg w_added "$added" --arg w_exec "$run_exec" --arg w_accepted "$accepted_by" \
+    --arg d_result "$d_result" --arg d_run "$d_run" --arg d_when "$d_when" --arg d_exec "$d_exec" \
     --arg c_report "${rep#$ROOT/}" --arg c_when "$(c .checked.when)" --argjson c_checks "$(jq '.checks | length' "$rep")" \
     --argjson c_exceptions "$(jq '.exceptions | length' "$rep")" \
     'def num: if . == "" then null else tonumber end;
@@ -190,8 +234,12 @@ check_platform() {
               docker_cpus: ($cpus | num), jobs: $jobs, image_store: $store},
       evidence: {dir: $evrel, sha256: {"manifest.json": $s_manifest, "sbom.spdx.json": $s_sbom,
                  "components.json": $s_components, "THIRD-PARTY-NOTICES.txt": $s_notices, "SHA256SUMS": $s_sums}},
-      wopi: {result: "pass", run: $w_run, when: $w_when, host: $w_host, checks: ($w_checks | num),
-             drive_unit_tests: ($w_unit | opt)},
+      wopi: {result: $w_result, as_deployed: ($w_added == ""), run: $w_run, when: $w_when,
+             execution: ($w_exec | opt), host: $w_host, checks: ($w_checks | num), drive_unit_tests: ($w_unit | opt),
+             extra_params_added: ($w_added | split(" ") | map(select(length > 0))),
+             accepted_by: ($w_accepted | opt),
+             latest_as_deployed: (if $d_run == "" then null
+                                  else {result: $d_result, run: $d_run, when: $d_when, execution: ($d_exec | opt)} end)},
       compliance: {result: "pass", report: $c_report, when: $c_when, checks: $c_checks,
                    accepted_exceptions: $c_exceptions}}'
 }

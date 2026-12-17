@@ -56,6 +56,8 @@ Secrets never go into the repository. The registry login for `make release` stay
 
 Docker Desktop runs AMD64 under Rosetta. The build works, slowly: about four hours of engine compile, most of it in the third-party libraries' configure scripts. Docker stops while the Mac sleeps, and a closed lid sends it to sleep: run `caffeinate -s make build ...` on mains power. The image cannot run as deployed there: Rosetta refuses seccomp filters, and the kit exits when it cannot install its own, so `make test` fails. `OFFICE_EXTRA_PARAMS=--o:security.seccomp=false make test` checks everything else and records the override and that the run was emulated; the check as deployed needs an AMD64 host (`docs/evidence/wopi-checks.md`).
 
+`make manifest` never counts such a run as a pass as deployed. It accepts it for a platform only when the added options are exactly `--o:security.seccomp=false`, both the build and the WOPI run were emulated, and `SIO_ACCEPT_EMULATED_WOPI` names the platform (`SIO_ACCEPT_EMULATED_WOPI=linux/amd64`). The manifest then records the platform's WOPI result as `pass-with-override`, with the options and the acknowledgement. A native platform must pass with nothing added. See [release.md](release.md#wopi-checks-under-emulation).
+
 ## Records
 
 Each step leaves a record that the next one checks, so `make manifest` copies facts rather than recomputing them:

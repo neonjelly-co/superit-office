@@ -54,7 +54,7 @@ None of this publishes or needs a registry login. Inspect a candidate with `dock
 | Build command, seconds, Docker, Buildx, BuildKit, builder and driver, image store, native or emulated, memory, CPUs, jobs | The candidate record |
 | Engine version, and the time and disk its compile took | `components.json`, and `.cache/engine/<platform>-<key>/build-record.env`. An engine compiled before `build.sh` wrote that record shows them as `null` |
 | SHA-256 of `manifest.json`, `sbom.spdx.json`, `components.json`, `THIRD-PARTY-NOTICES.txt`, `SHA256SUMS` | `dist/<version>/<platform>/` (`make sources`) |
-| WOPI result, run, time, host image, number of checks, the Drive's unit tests | The latest `.work/test/<run>/summary.json` of that image ID (`make test`) |
+| WOPI result (`pass`, or `pass-with-override`, below), whether as deployed, the options added, native or emulated, run, time, host image, number of checks, the Drive's unit tests, and the latest run as deployed | The latest `.work/test/<run>/summary.json` of that image ID (`make test`) |
 | Compliance result, time, checks, accepted exceptions | `.work/compliance-<image id>.json` (`make compliance`) |
 
 For both platforms it records the version, commit, lock digest, upstream tag and revision, and the source archive's path, digest and size. It refuses, and writes nothing, when:
@@ -63,11 +63,24 @@ For both platforms it records the version, commit, lock digest, upstream tag and
 - a candidate was built from another commit than `HEAD`, another lock, another upstream revision, a checkout with uncommitted changes, or as another version
 - the image under a candidate's tag is gone or is a different image
 - the evidence was written for another image, commit or lock, or a file no longer matches its `SHA256SUMS`
-- the latest WOPI check of the image failed, or there is none
+- the latest WOPI check of the image failed, or there is none, or it does not record whether options were added
+- the latest WOPI check added options to the deployment's, unless the platform meets every condition below
 - the compliance checks failed, ran before the evidence last changed, or ran without the evidence, the upstream tree or the candidate's engine configuration
 - the platforms name different source archives, or the archive changed
 
 `make release` runs the same checks again (`scripts/release-manifest.sh --check`) and refuses unless the manifest is still exactly what the records say.
+
+### WOPI checks under emulation
+
+On Apple silicon an AMD64 candidate runs under Rosetta, which refuses every seccomp filter. The kit cannot lock itself down and exits, so the candidate never answers and `make test` fails, as it must. `OFFICE_EXTRA_PARAMS=--o:security.seccomp=false make test` makes the failed lockdown non-fatal and checks the WOPI behaviour without it. Its summary records the added options and that the run was emulated. Such a run is not a pass as deployed, and `make manifest` never counts it as one.
+
+`make manifest` accepts a WOPI run with options added only when all of these hold for the platform:
+
+- the added options are exactly `--o:security.seccomp=false`
+- the candidate record says the image was built emulated (`execution=emulated`), and the run's summary says it ran emulated
+- `SIO_ACCEPT_EMULATED_WOPI` names the platform, for example `make manifest VERSION=0.1.0 SIO_ACCEPT_EMULATED_WOPI=linux/amd64`. A value that names no platform, such as `1`, accepts nothing
+
+A native platform must pass with nothing added. The manifest then records the platform's WOPI result as `pass-with-override`, with `as_deployed: false`, the options, the acknowledgement and the latest run as deployed with its result (on Apple silicon, a failure). `make release` needs the same acknowledgement to find the manifest current, and its release notes say that this platform passed only under emulation and has not been checked as deployed on a host of its own architecture. A run as deployed on such a host replaces the override: it is then the latest run, and the acknowledgement is no longer needed.
 
 ## Publishing
 
