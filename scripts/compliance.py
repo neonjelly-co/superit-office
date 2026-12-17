@@ -45,6 +45,11 @@ BRAND_MARKERS = [
     re.compile(r"https?://(www\.)?collaboraonline\.com/code", re.I),
 ]
 
+# Upstream product logos among the client's own default images (browser/images), which the hash check exempts because
+# they are not brand theme files. A stylesheet or page that shows one must have it replaced by branding.css. In 26.04
+# the backstage header (the full-page File view) shows the first.
+UPSTREAM_LOGOS = ["collabora-office-white.svg"]
+
 # In shipped browser assets, a reference that makes the browser fetch from another host by itself (not a link a
 # person clicks). Hosts allowed to appear in such references: none.
 FETCHING = {
@@ -77,6 +82,13 @@ def sha256(path):
         for chunk in iter(lambda: f.read(1 << 20), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def css_rules(text):
+    """(selectors, body) of each innermost CSS rule; good enough for finding which selector shows an image."""
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+    for m in re.finditer(r"([^{}]+)\{([^{}]*)\}", text):
+        yield [" ".join(s.split()) for s in m.group(1).split(",") if s.strip()], m.group(2)
 
 
 def upstream_brand_hashes(tree):
@@ -135,6 +147,30 @@ def main(a):
     if a.upstream_tree:
         check("no upstream brand image or theme file is shipped (by hash)", not found, "; ".join(found[:10]))
     check("no upstream product branding in the shipped branding files", not marked, ", ".join(marked))
+
+    # 3b. No upstream logo among the client's own images is shown: each selector that shows one is replaced by
+    #     branding.css, and no page or script names one
+    replaced = set()
+    if (dist / "branding.css").is_file():
+        for sels, body in css_rules((dist / "branding.css").read_text(errors="replace")):
+            if re.search(r"background(-image)?\s*:[^;]*url\(", body):
+                replaced.update(sels)
+    shown = []
+    for p in sorted(dist.rglob("*")) if dist.is_dir() else []:
+        if not p.is_file() or p.name.startswith("branding") or p.suffix not in (".css", ".html", ".js"):
+            continue
+        rel = str(p.relative_to(root))
+        text = p.read_text(errors="replace")
+        if not any(logo in text for logo in UPSTREAM_LOGOS):
+            continue
+        if p.suffix == ".css":
+            for sels, body in css_rules(text):
+                for logo in UPSTREAM_LOGOS:
+                    if logo in body:
+                        shown += [f"{rel}: {s} shows {logo}" for s in sels if s not in replaced]
+        else:
+            shown += [f"{rel} names {logo}" for logo in UPSTREAM_LOGOS if logo in text]
+    check("no upstream logo among the client's own images is shown", not shown, "; ".join(shown[:5]))
 
     # 4. Shipped browser assets fetch nothing from other hosts by themselves
     fetching = []
