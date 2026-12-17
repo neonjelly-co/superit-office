@@ -44,6 +44,7 @@ On Apple silicon, Docker Desktop runs an AMD64 image under Rosetta, which refuse
 - **Conflict handling against a real editor** (`1010` when the storage changed meanwhile) is covered only by the Drive's in-process test, not with the candidate.
 - **Isolation of the callback network** is checked as "not published to the host". The network is an ordinary Compose-style network, not `--internal`, as in production.
 - **The kit's seccomp lockdown** is not exercised for AMD64 on Apple silicon (see "Under emulation"). The AMD64 candidate has passed only with it made non-fatal.
+- **Open: AMD64 as deployed.** Maintainer decision of 17 December 2026: for 0.1.0, the AMD64 WOPI evidence taken under emulation with `--o:security.seccomp=false` is accepted (`SIO_ACCEPT_EMULATED_WOPI=linux/amd64`). The check as deployed is deferred to the first Superit-hosted AMD64 machine: `make test PLATFORM=linux/amd64` there, with no `OFFICE_EXTRA_PARAMS`. Until then the release manifest records AMD64 as `pass-with-override` (`as_deployed: false`), and the release notes say it has not been checked as deployed. ARM64 gets no such acceptance: it must pass as deployed.
 - **WOPI proof keys.** The image ships no proof key (the runtime stage removes it, as upstream's Alpine image does), so discovery has no `proof-key` and the candidate signs no requests. The passing run shows the Drive does not require proofs; whether it should is not checked here.
 
 ## Runs

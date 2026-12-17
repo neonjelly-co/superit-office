@@ -318,6 +318,7 @@ echo "  ok   dist/0.1.0/release/record.json: $(jq -c '{digest: .image.digest[0:1
 echo "  ok   no tag, image or release file was ever overwritten"
 
 grep -qF -- "- linux/amd64: passed only under emulation, with \`--o:security.seccomp=false\` added" "$fx/dist/0.1.0/release/notes.md" &&
+  grep -qF -- "It has not been checked as deployed on a linux/amd64 host." "$fx/dist/0.1.0/release/notes.md" &&
   grep -qF -- "- linux/arm64: passed as deployed (native)" "$fx/dist/0.1.0/release/notes.md" ||
   { echo "FAIL: the release notes do not say how each platform passed"; cat "$fx/dist/0.1.0/release/notes.md"; exit 1; }
 echo "  ok   the release notes say linux/amd64 passed only under emulation with the option, linux/arm64 as deployed"

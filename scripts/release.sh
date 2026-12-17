@@ -519,7 +519,7 @@ write_notes() {
   # How each platform passed the WOPI checks: as deployed, or under emulation with an option the manifest accepted.
   checks="$(jq -r '.platforms | to_entries[] | .key as $p | .value.wopi |
     if .as_deployed then "- \($p): passed as deployed (\(.execution // "native or emulated, not recorded")), and the licence and asset checks."
-    else "- \($p): passed only under emulation, with \(.extra_params_added | map("`" + . + "`") | join(" ")) added to the deployment'"'"'s options (accepted by `\(.accepted_by)`), and the licence and asset checks. It has not been checked as deployed on a \($p) host." end' "$manifest")"
+    else "- \($p): passed only under emulation, with \(.extra_params_added | map("`" + . + "`") | join(" ")) added to the deployment'"'"'s options (accepted by `\(.accepted_by)`), and the licence and asset checks. Its document processes ran without their seccomp lockdown, which the emulation refuses. It has not been checked as deployed on a \($p) host." end' "$manifest")"
   cat >"$rel/notes.md" <<EOF
 Superit Office $version, built from Collabora Online $(mf .upstream.tag) (revision $(mf .upstream.revision | cut -c1-10)) and its LibreOffice-based office core, from the sources in \`sources.lock.json\` at $tag.
 
