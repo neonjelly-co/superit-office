@@ -89,19 +89,25 @@ RUN --network=none \
     ccache --zero-stats >/dev/null \
  && make PARALLELISM="${SIO_JOBS:-$(nproc)}" build \
  && ccache --show-stats
-# What the server build and the image need, plus the third-party tarballs this build used (externals/, listed with
-# their digests in externals.sha256) for the source archive.
-RUN mkdir -p /build/out/workdir/UnpackedTarball /build/out/workdir/LinkTarget \
- && cp -a instdir include /build/out/ \
- && cp -a workdir/UnpackedTarball/poco workdir/UnpackedTarball/zstd workdir/UnpackedTarball/libpng \
-          /build/out/workdir/UnpackedTarball/ \
- && cp -a workdir/LinkTarget/StaticLibrary /build/out/workdir/LinkTarget/ \
- && mkdir -p /build/out/externals \
- && find /build/external -maxdepth 1 -type f ! -name '*.part' -exec cp {} /build/out/externals/ \; \
+# The artifact: the engine build tree as online's build uses it (below), the third-party tarballs this build used
+# (externals/, listed with their digests in externals.sha256) for the source archive, and the engine's version and
+# configuration. fetch.log is the download log, not a source.
+RUN mkdir -p /build/out/externals \
+ && find /build/external -maxdepth 1 -type f ! -name '*.part' ! -name fetch.log -exec cp {} /build/out/externals/ \; \
  && (cd /build/out/externals && find . -type f -printf '%f\n' | LC_ALL=C sort | xargs -r sha256sum) \
       > /build/out/externals.sha256 \
  && grep -m1 '^AC_INIT' configure.ac > /build/out/engine-version \
  && cp config_host.mk /build/out/config_host.mk
+# Online builds its server with the engine's gbuild, against this build tree: its configuration, solenv, headers, the
+# third-party libraries in workdir and the installation in instdir. The object and dependency files only serve an
+# incremental rebuild of the engine itself, and stay out. The tree goes into the artifact as one tar file: the artifact
+# is exported to the host and sent back as a build context, and the host's disk may be case-insensitive (macOS), where
+# workdir/UnpackedTarball/python3/python and python3/Python/ cannot both exist. A tar keeps names, modes, links and
+# times exactly, and moves as one file instead of about 250,000.
+RUN tar -C /build/engine -cf /build/out/tree.tar \
+      --exclude=./workdir/CObject --exclude=./workdir/CxxObject --exclude=./workdir/GenCObject \
+      --exclude=./workdir/GenCxxObject --exclude=./workdir/Dep . \
+ && ls -l /build/out/tree.tar
 
 FROM scratch AS engine-artifact
 COPY --from=engine /build/out /
@@ -114,12 +120,17 @@ FROM toolchain AS online
 ARG SIO_JOBS
 ARG ONLINE_CONFIGURE
 USER builder
-COPY --from=engine --chown=builder /instdir /build/engine/instdir
-COPY --from=engine --chown=builder /include /build/engine/include
-COPY --from=engine --chown=builder /workdir /build/engine/workdir
+# The engine build tree, unpacked where the engine was built (/build/engine) and writable: online's gbuild part reads
+# the engine's configuration and solenv from it and writes its own static libraries into its workdir.
+RUN --mount=type=bind,from=engine,source=tree.tar,target=/tmp/engine-tree.tar \
+    mkdir -p /build/engine && tar -C /build/engine -xf /tmp/engine-tree.tar
 COPY --from=online-src --chown=builder . /build/online
 COPY --from=branding --chown=builder . /build/branding
 WORKDIR /build/online
+# Upstream's layout has the engine at online/engine. The browser build reads the engine's UI command descriptions and
+# languages from there to generate src/unocommands.js and its l10n maps, which the release tree does not ship; without
+# the engine there it skips them. The engine stays where it was built, because its configuration names that path.
+RUN ln -s /build/engine /build/online/engine
 # --disable-branding keeps upstream's CODE and Collabora Online themes out of browser/dist. ONLINE_CONFIGURE adds the
 # Superit identity (see scripts/build.sh); for the unbranded candidate it is empty.
 RUN ./autogen.sh \

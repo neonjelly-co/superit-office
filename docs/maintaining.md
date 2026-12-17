@@ -59,7 +59,11 @@ The engine (the office core in `engine/`) takes hours to compile and changes rar
 - the base image, apt snapshot and Node.js entries of the lock
 - the Dockerfile up to the line `# ---- end of engine inputs ----`
 
-Anything else, such as the browser client, the server, `patches/online`, `branding/online` or the runtime stage, leaves the key unchanged and rebuilds only the server and the image. `make prepare` prints the key. The artifact holds the installed core, its headers, the static libraries the server links, and the third-party tarballs the build used (`externals/`, listed in `externals.sha256`).
+Anything else, such as the browser client, the server, `patches/online`, `branding/online` or the runtime stage, leaves the key unchanged and rebuilds only the server and the image. `make prepare` prints the key. The artifact holds:
+
+- `tree.tar`: the engine build tree without its object and dependency files. Online builds its server with the engine's own build system (gbuild) against this tree: its configuration, `solenv/`, headers, the third-party libraries in `workdir/` and the installation in `instdir/`. The online stage unpacks it at `/build/engine`, where it was built, and links it to `online/engine`, upstream's layout. It is one tar file because the artifact is exported to the host and sent back as a build context. The tree has about 250,000 entries, and two of them differ only in case (`workdir/UnpackedTarball/python3/python`, the built interpreter, and the directory `python3/Python/`), which a case-insensitive disk such as macOS's default cannot hold side by side. The tar keeps names, modes, links and times exactly. As loose files, the first build's export also stopped after a few thousand of them.
+- `externals/`: the third-party tarballs the build used, listed with their digests in `externals.sha256`, for the source archive.
+- `engine-version` and `config_host.mk`.
 
 ### Resuming a failed engine build
 
