@@ -37,7 +37,7 @@ RUN snapshot="https://snapshot.ubuntu.com/ubuntu/${APT_SNAPSHOT}/" \
  && $apt update \
  && $apt install -y --no-install-recommends \
       build-essential autoconf automake libtool pkg-config m4 gperf nasm flex bison \
-      git ca-certificates curl wget zip unzip rsync xz-utils file \
+      git ca-certificates curl wget zip unzip rsync xz-utils file ccache \
       python3 python3-dev python3-lxml python3-polib python3-setuptools \
       libxslt1-dev xsltproc libxml2-utils \
       libx11-dev libxrender-dev libxext-dev libxrandr-dev libxinerama-dev libxt-dev libsm-dev libice-dev \
@@ -53,19 +53,42 @@ RUN echo "${NODE_SHA256}  /tmp/node.tar.xz" | sha256sum -c - \
 RUN useradd --create-home --uid 1500 builder && mkdir -p /build && chown builder: /build
 
 # ---- engine: the office core, built once per engine input -------------------------------------------------------
-FROM toolchain AS engine
-ARG SIO_JOBS
+FROM toolchain AS engine-configured
 USER builder
 WORKDIR /build/engine
 COPY --from=engine-src --chown=builder . /build/engine
-# The same distro configuration upstream uses for its server builds, without packaging and without symbols. The later
-# options override the distro file: our own core images instead of icon-themes/galaxy/brand_cp, and our vendor name.
-RUN ./autogen.sh --with-distro=CPLinux-LOKit --without-package-format --disable-symbols \
+# Upstream's own configuration for its server builds (docker/from-source/build.sh): the CPLinux-LOKit distro file,
+# no packaging, no symbols. The later options override the distro file: our own core images instead of
+# icon-themes/galaxy/brand_cp, and our vendor name.
+RUN ./autogen.sh --with-distro=CPLinux-LOKit --disable-epm --without-package-format --disable-symbols \
       --with-branding=superit-brand --with-vendor=Superit \
       --with-external-tar=/build/external
 # Downloads every tarball the configuration needs, each checked against download.lst.
 RUN make fetch
-RUN make -j"${SIO_JOBS:-$(nproc)}" build-nocheck || make build-nocheck
+
+FROM engine-configured AS engine
+ARG TARGETARCH
+# The compile takes hours, in two steps so that a failure in the second does not repeat the first: the third-party
+# libraries (the external module, slow to configure under emulation), then everything else. ccache keeps what both
+# compiled in a BuildKit cache mount, outside every layer, so a step that fails or is interrupted loses only the files
+# it was compiling: the next attempt runs the same step on the same tree and takes each object it already compiled
+# from the cache. ccache keys an object by the compiler, its arguments and every input file, so a hit is the object
+# the compiler would produce; the cache changes no output and is not an input of the engine key. One cache per
+# architecture. Neither step has network: everything they use was fetched and checked above.
+# SIO_JOBS sets the engine's own PARALLELISM. `make -jN` on the top-level Makefile would not: it starts gbuild with
+# -j$(PARALLELISM), which configure sets to every CPU.
+ENV CCACHE_DIR=/home/builder/.cache/ccache CCACHE_MAXSIZE=30G
+ARG SIO_JOBS
+RUN --network=none \
+    --mount=type=cache,id=superit-office-engine-ccache-${TARGETARCH},target=/home/builder/.cache/ccache,uid=1500,gid=1500,sharing=locked \
+    ccache --zero-stats >/dev/null \
+ && make PARALLELISM="${SIO_JOBS:-$(nproc)}" external.allbuild \
+ && ccache --show-stats
+RUN --network=none \
+    --mount=type=cache,id=superit-office-engine-ccache-${TARGETARCH},target=/home/builder/.cache/ccache,uid=1500,gid=1500,sharing=locked \
+    ccache --zero-stats >/dev/null \
+ && make PARALLELISM="${SIO_JOBS:-$(nproc)}" build \
+ && ccache --show-stats
 # What the server build and the image need, plus the third-party tarballs this build used (externals/, listed with
 # their digests in externals.sha256) for the source archive.
 RUN mkdir -p /build/out/workdir/UnpackedTarball /build/out/workdir/LinkTarget \
