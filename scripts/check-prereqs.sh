@@ -5,9 +5,11 @@
 # If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 source "$(dirname "$0")/lib.sh"
 
-# Observed needs of one platform's engine build: see docs/maintaining.md. Below these the check warns.
-MIN_DOCKER_DISK_GIB="${MIN_DOCKER_DISK_GIB:-60}"
-MIN_DOCKER_MEM_GIB="${MIN_DOCKER_MEM_GIB:-12}"
+# Observed needs of one platform's engine build (docs/evidence/build-status.md): the builder's storage grew by 67 GB,
+# and memory in Docker's VM peaked at 6.4 GiB with SIO_JOBS=8, about 0.7 GiB per compile job on top of 1 GiB.
+# Below these the check warns.
+MIN_DOCKER_DISK_GIB="${MIN_DOCKER_DISK_GIB:-80}"
+MIN_HOST_DISK_GIB="${MIN_HOST_DISK_GIB:-20}"
 
 missing=0
 need() {
@@ -50,7 +52,8 @@ if docker buildx inspect "$builder" >/dev/null 2>&1; then
 else
   echo "  builder $builder, not created yet (make build creates it from build/buildkitd.toml)"
 fi
-inspect_out="$(docker buildx inspect 2>/dev/null || true)"
+# The platforms of the builder make build uses, or of the current one until that exists.
+inspect_out="$(docker buildx inspect "$builder" 2>/dev/null || docker buildx inspect 2>/dev/null || true)"
 builder_platforms="$(awk -F': *' '/^Platforms/ {print $2; exit}' <<<"$inspect_out")"
 case ",${builder_platforms// /}," in
   *",$PLATFORM,"* | *",$PLATFORM*,"*) ;;
@@ -73,12 +76,15 @@ mem_bytes="$(docker info --format '{{.MemTotal}}')"
 mem_gib=$((mem_bytes / 1024 / 1024 / 1024))
 cpus="$(docker info --format '{{.NCPU}}')"
 echo "  memory  ${mem_gib} GiB, ${cpus} CPUs available to containers"
-[ "$mem_gib" -ge "$MIN_DOCKER_MEM_GIB" ] || warn "under ${MIN_DOCKER_MEM_GIB} GiB: linking the engine may run out of memory; lower SIO_JOBS"
+jobs="${SIO_JOBS:-$cpus}"
+need_mem_gib=$(((10 + 7 * jobs + 9) / 10))
+[ "$mem_bytes" -ge $((need_mem_gib * 1024 * 1024 * 1024 - 512 * 1024 * 1024)) ] ||
+  warn "$jobs compile jobs need about $need_mem_gib GiB: the engine build may run out of memory; set SIO_JOBS=$(((mem_gib * 10 - 10) / 7)) or lower"
 
 # Free space where Docker keeps images and build cache, measured from inside a container (Docker Desktop's VM).
 ubuntu_ref="$(lock .base_images.ubuntu.reference)@$(lock .base_images.ubuntu.index_digest)"
 if docker image inspect "$ubuntu_ref" >/dev/null 2>&1; then
-  free_kib="$(docker run --rm --network none --entrypoint df "$ubuntu_ref" -Pk / | awk 'NR==2 {print $4}')"
+  free_kib="$(docker run --rm --network none --platform "$PLATFORM" --entrypoint df "$ubuntu_ref" -Pk / | awk 'NR==2 {print $4}')"
   free_gib=$((free_kib / 1024 / 1024))
   echo "  disk    ${free_gib} GiB free for Docker"
   [ "$free_gib" -ge "$MIN_DOCKER_DISK_GIB" ] || warn "under ${MIN_DOCKER_DISK_GIB} GiB free for Docker: the engine build may fill the disk"
@@ -87,7 +93,7 @@ else
 fi
 
 host_free_gib="$(df -Pk "$ROOT" | awk 'NR==2 {print int($4/1024/1024)}')"
-echo "  host    ${host_free_gib} GiB free under $ROOT (sources and caches need about 10 GiB)"
-[ "$host_free_gib" -ge 10 ] || warn "under 10 GiB free on the host for .cache and .work"
+echo "  host    ${host_free_gib} GiB free under $ROOT (.cache and .work need about 15 GiB)"
+[ "$host_free_gib" -ge "$MIN_HOST_DISK_GIB" ] || warn "under ${MIN_HOST_DISK_GIB} GiB free on the host for .cache and .work"
 
 log "Ready to build $PLATFORM. Nothing here needs or uses a registry login."

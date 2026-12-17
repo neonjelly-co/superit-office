@@ -9,12 +9,12 @@ How to build, check and update the distribution on a local machine. Nothing here
 | Docker Engine with Buildx | All compilation happens in containers, in a Buildx builder of its own (below) | `make check` |
 | A builder that can **run** the target platform | Linux AMD64 natively, or with emulation. On Docker Desktop for Mac, turn on *Use Rosetta for x86_64/amd64 emulation* in *Settings > General* | `make check` runs a program for the platform and fails if it cannot |
 | `git`, `jq`, `curl`, `python3`, `tar`, `sha256sum` or `shasum` | Fetching and verifying sources, checks | `make check` |
-| Disk for Docker: at least 60 GiB free | The engine build tree, its third-party tarballs and the build cache | `make check` warns below this |
-| Memory for Docker: at least 12 GiB | Linking the engine's merged library. With less, set `SIO_JOBS` lower | `make check` warns below this |
-| Host disk: about 10 GiB under the checkout | `.cache` (sources, engine artifacts) and `.work` (prepared trees) | `make check` warns below this |
+| Disk for Docker: at least 80 GiB free | The builder's storage: the engine build tree, its third-party tarballs, the engine artifact sent back as a build context, ccache. One AMD64 build took 67 GB | `make check` warns below this |
+| Memory for Docker: about 1 GiB plus 0.7 GiB per compile job | The engine's C++ compile. `SIO_JOBS` sets the jobs (default: every CPU Docker has). One AMD64 build peaked at 6.4 GiB with `SIO_JOBS=8` | `make check` warns when `SIO_JOBS` needs more than Docker has, and names a value that fits |
+| Host disk: at least 20 GiB under the checkout | `.cache` (sources, engine artifacts: about 12 GB for one platform) and `.work` (prepared trees). On Docker Desktop, Docker's own disk image is on the host disk too and grows with the builder's storage | `make check` warns below this |
 | A `superit-drive` checkout with the Office code (`DRIVE_DIR`, default `../superit-drive`) | `make test` runs the Drive's own WOPI tests and uses its stand-in storage. Go on `PATH` is optional: without it the tests run in the `golang` image of the version the Drive's `go.mod` names | `make test` |
 
-The disk and memory floors are estimates, not observed figures: no engine build has completed on a Superit machine yet. Record the observed figures in `docs/evidence/` after the first full build of each platform, and adjust `MIN_DOCKER_DISK_GIB` and `MIN_DOCKER_MEM_GIB` in `scripts/check-prereqs.sh`. No registry login is read by any target except `make release`.
+The disk and memory figures were observed in the first AMD64 build, under Rosetta on Apple silicon (`docs/evidence/build-status.md`). Record the ARM64 figures the same way after its first build, and adjust `MIN_DOCKER_DISK_GIB`, `MIN_HOST_DISK_GIB` and the per-job memory in `scripts/check-prereqs.sh` if they differ. No registry login is read by any target except `make release`.
 
 ## Layout
 
