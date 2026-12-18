@@ -1,6 +1,6 @@
 # First release plan
 
-These are the interfaces and acceptance criteria for 0.1.0. Every command below is implemented, and 0.1.0 was released with them on 18 December 2026: [release-0.1.0.md](evidence/release-0.1.0.md) records the publication, [build-status.md](evidence/build-status.md) the builds and checks before it. `test/release/run.sh` exercises `make manifest` and `make release` against generated candidates and stand-ins for Docker, GitHub and the registry.
+These are the interfaces and acceptance criteria for 0.1.0. Every command below is implemented, and 0.1.0 was released with them on 18 December 2026: [release-0.1.0.md](evidence/release-0.1.0.md) records the publication, [build-status.md](evidence/build-status.md) the builds and checks before it. 0.1.0 turned out to serve no editor page, and must not be deployed ([editor-page.md](evidence/editor-page.md)); 0.1.1 fixes it. What differs for a version after the first: [Later versions](#later-versions). `test/release/run.sh` exercises `make manifest` and `make release` against generated candidates and stand-ins for Docker, GitHub and the registry.
 
 ## Local workflow
 
@@ -29,7 +29,7 @@ Build locally using Docker Buildx. Start with Linux AMD64, then Linux ARM64. Doc
 
 Configure the file host with a reachable Office URL. Office serves discovery at `/hosting/discovery` and calls the host's WOPI endpoint for the requested file. Keep the callback endpoint private. Retain the existing access rules and fail writes when permission is missing. Test the same contract before and after branding.
 
-Integration checks cover WOPI communication only. They do not prove browser rendering, collaborative editing or a browser save and reopen. No browser suite, new memory benchmark, upgrade path or compatibility layer is part of 0.1.0. The existing Superit deployment budget stays at 1,024 MiB. This is a planning allocation, not a universal minimum.
+Integration checks cover WOPI communication and, since 0.1.1, that the editor page discovery advertises and the scripts and stylesheets it names are served over HTTP. They do not prove browser rendering, collaborative editing or a browser save and reopen. No browser suite, new memory benchmark, upgrade path or compatibility layer is part of 0.1.0. The existing Superit deployment budget stays at 1,024 MiB. This is a planning allocation, not a universal minimum.
 
 ## Release candidates
 
@@ -188,3 +188,15 @@ A run that started publishing keeps a journal, `dist/0.1.0/release/journal`. Its
 | The release is out, then found to be broken | Never republish a version. Release the next patch version |
 
 A draft that will not be published can be deleted by hand; it was never public. Pushed images cannot be untagged on ghcr.io, so their version number is spent.
+
+## Later versions
+
+0.1.1 is the first version after the first. Everything above holds with the version changed, except:
+
+- **The package exists and is public.** `make release` no longer warns before step 1 that the package cannot be read without credentials, and step 6 passes on the first pass. The stop at a package's first push applied to 0.1.0 only. If the warning or the stop comes back, the package's visibility has changed: find out why before going on.
+- **The acknowledgement is given per run.** `SIO_ACCEPT_EMULATED_WOPI=linux/amd64` must be passed again to `make manifest` and `make release` for each version whose AMD64 candidate passed only under emulation (#10).
+- **Release notes.** `docs/release-notes/<version>.md`, when the released commit has it, goes into the notes after their first paragraph. A fix release says there what it fixes and which version not to use.
+- **Earlier versions stay.** `dist/<earlier version>/` is the local record of a published release. `make manifest` and `make release` read only `dist/<VERSION>/`, and nothing removes the earlier one. The candidate records in `.work/` are replaced by the new builds. A published version's tag, images and release are never changed: if it is broken, the README and its evidence say so, and the next patch version replaces it.
+- **The engine.** When no engine input changed, both candidates build from the engine cache: the build log says `cached` for each platform, and the candidate record `engine=cached`.
+- **The source archive** is written again for the version, `dist/<version>/source/`, with this repository at the new commit: about 4.65 GB more on the host.
+- **After publication**, point the README's Running section at the new version, and record the publication in `docs/evidence/`, as for 0.1.0.
