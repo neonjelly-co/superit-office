@@ -1,17 +1,66 @@
 # 0.1.0 build status
 
-17 December 2026. Where each step of #1 stands, what has been run, and what is still open.
+17 and 18 December 2026. Where each step of #1 stands, what has been run, and what is still open.
 
 | Issue | Step | State |
 | --- | --- | --- |
 | #2 | Repository layout, lock format, make targets | **Done.** `make check`, `fetch` and `prepare` run from a clean checkout with no registry login. Hosted workflows: none |
-| #3 | Unbranded build from pinned sources | **Built for AMD64, under emulation** (below). `make build BRANDING=none` compiled the engine and the server from the locked sources into `superit-office:unbranded-38e5d6ebeb-linux-amd64`. The engine cache survives a change to the browser client. Open: the image runs as deployed only on an AMD64 host (Rosetta refuses seccomp filters, below), and the build has not been repeated from a fresh clone |
-| #4 | WOPI checks with Superit Drive | **Candidate checked under emulation** (`wopi-checks.md`). With the kit's seccomp lockdown made non-fatal, the AMD64 candidate passes all 15 checks. As deployed it fails on Apple silicon, as it should. A run on an AMD64 host is still due |
-| #5 | Branding, external requests | **Implemented, not built.** Branding assets, the favicon patch, the legal page, the About dialog links, EULA removal and the `brandProductURL` fix are in the build. External-request review: `../compliance-exceptions.md`. Needs a built image to inspect, and the WOPI checks repeated |
-| #6 | Source archive, notices, licence checks | **Implemented.** The compliance check fails the bad fixture and the stock CODE image, and passes the good fixture (`test/compliance/run.sh`). `make sources` writes the archive, SBOM, notices, manifest and checksums. It needs a built candidate to run |
-| #7 | AMD64 and ARM64 candidates | AMD64 unbranded built (#3). ARM64 not built. **Tooling implemented:** `make manifest` ties both candidates into `dist/<version>/release-manifest.json` and refuses missing, failed, stale or mismatched evidence (`test/release/run.sh`). Needs both candidates built as `VERSION=0.1.0` |
-| #8 | Publish 0.1.0 | **Tooling implemented, nothing published.** `make release VERSION=0.1.0` and its dry run are tested against stand-ins for Docker, GitHub and the registry (`test/release/run.sh`). Needs the release manifest of #7 |
+| #3 | Build from pinned sources | **Built for both platforms**: the unbranded AMD64 candidate first (below), then branded AMD64 and ARM64 candidates from the same lock, with the core's translations (`source-pair.md`). The engine cache survives a change to the browser client. Open: a build from a fresh clone has not been repeated |
+| #4 | WOPI checks with Superit Drive | **ARM64 passes as deployed**, natively, all 15 checks. AMD64 passes only under Rosetta with the kit's seccomp lockdown made non-fatal; the maintainer accepts that for 0.1.0 and defers the check as deployed to the first Superit-hosted AMD64 machine (`wopi-checks.md`) |
+| #5 | Branding, external requests | **Inspected in the built images** (`branding.md`). Title, favicon, loading screen, header, About dialog and legal page are Superit's. The inspection found upstream's logo and name in the backstage header, which `make compliance` missed; fixed (patch `0002`, `branding.css`) and the check extended. No request to another host by default. WOPI checks repeated on both platforms |
+| #6 | Source archive, notices, licence checks | **Run on the branded AMD64 candidate**: `make sources` wrote the archive (4.65 GB), SBOM, notices, manifest and checksums; `make compliance` passed. The fixture test now asserts each failing check by name. Licence of the core's translations open for legal review (`../compliance-exceptions.md`) |
+| #7 | AMD64 and ARM64 candidates | **Both built**, AMD64 first under Rosetta, ARM64 second natively, from the same locked sources; both platforms' engines used the same 121 third-party tarballs. Builder versions, emulation, memory and disk below. The final run of `make candidate`, `make manifest` and the release dry run from one clean commit is reported with the change, not recorded here, because recording it would change the commit |
+| #8 | Publish 0.1.0 | **Tooling implemented, nothing published.** `make release VERSION=0.1.0` and its dry run are tested against stand-ins for Docker, GitHub and the registry (`test/release/run.sh`). The dry run refuses until the release commit is on `origin/main` |
 | #9 | Switch Drive and deployments | Not started: needs the published image |
+
+## Second compile: the core in 44 languages, and the branded AMD64 candidate
+
+17 December 2026. The translations (`source-pair.md`) changed the engine key from `932acf8d9d1f29a0` to `f07dbda876c4babe`, and the toolchain gained `gettext`, so the engine was compiled again under Rosetta.
+
+| | |
+| --- | --- |
+| Command | `caffeinate -s make build VERSION=0.1.0 SIO_JOBS=8` (`PLATFORM` defaults to `linux/amd64`, `BRANDING` to `superit`), 07:16 to 08:15 UTC |
+| Image | `superit-office:candidate-38e5d6ebeb-linux-amd64`, ID `sha256:8bd33fc5fd2c0cc4cf334094f7d9daa25845fdfe10b3699bb4b40b73ffb3ff04`, `linux/amd64`, image store `containerd`. Loaded locally only; nothing pushed |
+| Languages | configure took all 44 of `Langs.conf` (`languages: ar bg ca … zh-CN zh-TW`); the engine stage now fails if it does not. ARM64's configure took the same 44 |
+| Time | 3,512 s in all. Engine 2,897 s: `make fetch` 716 s, the third-party step 1,131 s, the main step 582 s, the artifact about 100 s. Server, client and image about 615 s. Under Rosetta, with the Mac awake throughout |
+| ccache | Third-party step: 8,990 of 8,998 cacheable compiles from the cache (99.91%). Main step: 8,189 of 8,191 (99.98%). Recorded in the artifact's `build-record.env` (`ccache_hits`) |
+| Artifact | `.cache/engine/linux-amd64-f07dbda876c4babe/`: `tree.tar` 9.2 GB (276,680 entries, was 8.2 GB English only), 121 third-party tarballs, 10.7 GiB in all |
+| Memory | Docker's VM at most 5,965 MiB of 7,836 MiB; swap at most 530 MiB; no OOM kills |
+| Disk | The builder grew from 74 to 136 GB; the Mac's free space fell as low as 20.9 GiB during the image build. See "Disk on a Mac" below |
+
+## The ARM64 candidate
+
+17 December 2026. Native on Apple silicon: no emulation.
+
+| | |
+| --- | --- |
+| Command | `caffeinate -s make build PLATFORM=linux/arm64 VERSION=0.1.0 SIO_JOBS=6`, 08:33 to 09:24 UTC. The first attempt, with `SIO_JOBS=8`, failed after 8 minutes (below) |
+| Image | `superit-office:candidate-38e5d6ebeb-linux-arm64`, ID `sha256:1f008f2e5808e7b554ba02dc7c410571c1f89c67c6caf9b631dd2e42c0d94673`, `linux/arm64`. Loaded locally only; nothing pushed |
+| Engine | Key `49d1e906144043dd`, the same locked sources and patches as AMD64. Artifact `.cache/engine/linux-arm64-49d1e906144043dd/`, 10.7 GiB, 121 third-party tarballs (the same as AMD64's) |
+| Time | 3,028 s in all. Engine 2,705 s: the third-party step 310 s (7,471 of 8,931 compiles from the ccache the failed attempt left, 83.65%), the main step 2,209 s (no cache: 0 of 8,189), the artifact about 165 s. Server, client and image about 320 s. Configure and `make fetch` (689 s) had run beforehand, when the ARM64 externals were compared |
+| Packages | The toolchain and runtime stages install from `ports.ubuntu.com`, the live archive: Ubuntu's snapshot service has no ARM64 ports. The SBOM records what was installed |
+| Memory | `SIO_JOBS=8`: the VM reached 6,166 MiB used and 1,022 MiB swap within 30 s, during several large C++ compiles at once (pdfium), and the kernel killed a process: BuildKit lost the build (`rpc error: code = Unavailable`) and Docker restarted the builder. BuildKit itself held about 1 GB at the time. With `SIO_JOBS=6`: at most 7,002 MiB (third-party step) and 5,406 MiB (main step), swap at most 266 MiB, no OOM kill. Native compiles finish faster than under Rosetta, so more of the large ones overlap. `make check` now estimates 1.5 GiB plus 0.9 GiB per job, and names `SIO_JOBS=6` for this Mac |
+| Disk | The builder grew from 72.8 to 119.9 GB. The Mac's free space fell from 94.3 to 37.8 GiB at the end of the image build |
+
+The AMD64 engine's layers were removed afterwards (only by ID, the five records of the AMD64 engine and engine-artifact stages, 31.77 GB): its artifact in `.cache/engine` holds what they did, and was checked first (`tree.tar` lists to its end, every tarball matches its digest). Builder 119.9 to 88.2 GB; Docker's disk image on the Mac 200.2 to 170.6 GiB; the Mac 37.4 to 67.0 GiB free. Both ccache mounts stayed.
+
+### Third-party tarballs per platform
+
+The ARM64 engine's `make fetch` (configure for `linux/arm64`, run to that step only) fetched the same 121 tarballs as AMD64's: the same names and SHA-256 digests (`diff` of the two `externals.sha256` lists: empty). AMD64's list is also unchanged from the first compile. So the source archive, written from the first platform's engine, holds every tarball the second used. `scripts/source-archive.sh` now refuses with an accurate message should a later release's lists differ; before, it suggested a rewrite that would have dropped the other platform's tarballs again.
+
+### Disk on a Mac
+
+Docker Desktop's disk is a sparse file on the Mac's own disk. The VM saw about 700 GB free while the Mac had 68 GiB, so neither `make check` nor BuildKit's `minFreeSpace` rule (build/buildkitd.toml) could see the real limit. During this build the Mac's free space fell to 20.9 GiB; a second engine build would have filled it. A guard sampled the Mac's free space every 30 s (`.work/monitor-2/host-disk.tsv`) and would have stopped this project's build clients below 10 GiB (15 GiB during the ARM64 build). It never had to.
+
+`make check` now measures the volume holding Docker Desktop's disk image too, and counts the smaller figure.
+
+To make room for ARM64, with the maintainer's approval, only this project's builder was pruned, and only records unused for an hour that were not cache mounts:
+
+```
+docker buildx prune --builder superit-office --filter until=1h --filter type=regular --force
+```
+
+It removed 63.01 GB: the first compile's engine layers of key `932acf8d9d1f29a0` and earlier attempts. The AMD64 ccache mount (`wv22dypnvqzkebdbw3clwxino`) stayed. Before: builder 135.6 GB, Docker's disk image 210.8 GiB on the Mac, 46.5 GiB free. After: builder 72.6 GB, disk image 152.1 GiB, 105.2 GiB free, within a minute. The superseded AMD64 engine artifact of key `932acf8d9d1f29a0` (9.6 GB in `.cache/engine`) was deleted beforehand; its `externals.sha256`, `config_host.mk` and `engine-version` are kept in `.work/first-compile-engine/`.
 
 ## First compile: the unbranded AMD64 candidate
 
@@ -77,12 +126,23 @@ The engine tree layer came from cache; the online stage ran again (configure 107
 | `DRIVE_DIR=<drive checkout> OFFICE_EXTRA_PARAMS=--o:security.seccomp=false make test` | Pass, 15 of 15 (`wopi-checks.md`) |
 | `test/compliance/run.sh` | Bad fixture fails all 6 checks, good fixture passes all 6 |
 | `IMAGE=collabora/code:26.04.6.2.1 make compliance` | Fails as expected: no Superit notices, EULA present, CODE name, upstream theme images by hash, upstream branding files. It loads nothing from other hosts by itself |
+| `caffeinate -s make build VERSION=0.1.0 SIO_JOBS=8`, 17 December | AMD64 engine with 44 languages, branded image `sha256:8bd33fc5…` (above) |
+| `DRIVE_DIR=<drive checkout> OFFICE_EXTRA_PARAMS=--o:security.seccomp=false make test VERSION=0.1.0` | Pass, 15 of 15 (`8bd33fc5…`, then `d82a06df…`) |
+| `make sources VERSION=0.1.0` (AMD64) | Archive 4.65 GB in 65 s, SBOM, components, notices, manifest, checksums |
+| `make compliance VERSION=0.1.0` (AMD64, `8bd33fc5…`) | Pass, 13 of 13, before the logo check existed. The new check fails this image and passes the fixed ones |
+| `caffeinate -s make build PLATFORM=linux/arm64 VERSION=0.1.0 SIO_JOBS=8` | Failed: out of memory (above) |
+| `caffeinate -s make build PLATFORM=linux/arm64 VERSION=0.1.0 SIO_JOBS=6` | ARM64 engine and image `sha256:1f008f2e…` (above) |
+| `DRIVE_DIR=<drive checkout> make test PLATFORM=linux/arm64 VERSION=0.1.0` | Pass, 15 of 15, as deployed (`wopi-checks.md`) |
+| `caffeinate -s make build VERSION=0.1.0 SIO_JOBS=8`, with patch `0002` | AMD64 image `sha256:d82a06df…`, engine from cache. 16,812 s: the Mac was closed on battery at 10:27 local, where `caffeinate -s` does not hold, and the build ran only in maintenance wakes (loading the engine context 12,499 s, online configure 3,959 s; both take about two minutes awake) |
+| `test/release/run.sh`, `test/compliance/run.sh` | Pass, after each change above |
 
-Next: the WOPI checks of this image on an AMD64 host without the seccomp override, then, from one commit:
+Next, from one clean commit (the results go with the change, see #7 above):
 
 ```
-make candidate VERSION=0.1.0                        # #5/#6: branded build, WOPI checks, sources, compliance
-make candidate PLATFORM=linux/arm64 VERSION=0.1.0   # #7: same sources, second platform
-make manifest VERSION=0.1.0                         # #7: both platforms in one release manifest
-make release VERSION=0.1.0 DRY_RUN=1                # #8: every check, nothing published
+make candidate VERSION=0.1.0 SIO_JOBS=8 OFFICE_EXTRA_PARAMS=--o:security.seccomp=false   # AMD64, under Rosetta
+make candidate PLATFORM=linux/arm64 VERSION=0.1.0 SIO_JOBS=6                             # ARM64, as deployed
+make manifest VERSION=0.1.0 SIO_ACCEPT_EMULATED_WOPI=linux/amd64
+make release VERSION=0.1.0 DRY_RUN=1 SIO_ACCEPT_EMULATED_WOPI=linux/amd64
 ```
+
+Then the AMD64 WOPI checks as deployed on the first Superit-hosted AMD64 machine (open, accepted for 0.1.0).

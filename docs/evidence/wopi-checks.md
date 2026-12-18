@@ -36,6 +36,13 @@ On Apple silicon, Docker Desktop runs an AMD64 image under Rosetta, which refuse
 
 `OFFICE_EXTRA_PARAMS=--o:security.seccomp=false make test` runs the same checks with upstream's switch that makes the failed lockdown non-fatal. The summary records the added options (`candidate.extra_params_added`) and whether the candidate ran natively or emulated (`candidate.execution`). Such a run checks the WOPI behaviour of the build, not the kit's syscall filter. An AMD64 image passes as deployed only on an AMD64 host; that run is still due. `make manifest` records such a run as `pass-with-override`, never as a pass as deployed, and accepts it only under the conditions in [release.md](../release.md#wopi-checks-under-emulation).
 
+### As deployed on ARM64
+
+The ARM64 run is the one check as deployed: native, `security.seccomp` at its default, no `OFFICE_EXTRA_PARAMS`. What its record (`.work/test/sio-test-1797499508-58382`) shows:
+
+- Each kit installed its syscall filter (`Install seccomp filter successfully.`, `common/Seccomp.cpp:271`) and dropped its capabilities to none before loading the document. The 15 checks passed with that lockdown in force.
+- coolwsd could not build jails with a user namespace and bind mounts: under Docker's default seccomp profile, without `CAP_SYS_ADMIN`, `unshare` fails with `EPERM` and `coolmount` cannot run. It logs this as errors and builds the jails with the `coolforkit-caps` helper instead, by copying. Every run here logs the same, the unbranded AMD64 candidate's included, so it comes from how `make test` runs the container, not from the image. Production should check its own container options (the error names upstream's `cool-seccomp-profile.json`).
+
 ## Coverage gaps (reported, not filled, as #4 asks)
 
 - **No browser.** Rendering, the interface, collaborative editing between two people, and a browser save and reopen are not tested. The websocket client stands in for the browser's protocol only.
@@ -55,5 +62,8 @@ On Apple silicon, Docker Desktop runs an AMD64 image under Rosetta, which refuse
 | 2026-12-16 15:07 | `superit-drive-test-webdav` (deliberately not an editor) | linux/arm64 | same | `IMAGE=superit-drive-test-webdav PLATFORM=linux/arm64 scripts/test.sh` | **fail**, exit 1 (shows that failures propagate) |
 | 2026-12-17 06:39 | `superit-office:unbranded-38e5d6ebeb-linux-amd64`, image `sha256:ccdbb122e131…` (unbranded, built from source, `build-status.md`) | linux/amd64, under Rosetta | same Drive image; Drive checkout `f422c39b2eda` | `DRIVE_DIR=<drive checkout> make test` | **fail**, exit 2: the Drive's unit tests and the listener check pass, the candidate never answers discovery because every kit exits on the seccomp lockdown (emulation, see above). Took 3 min 11 s |
 | 2026-12-17 06:42 | same image | linux/amd64, under Rosetta | same | `DRIVE_DIR=<drive checkout> OFFICE_EXTRA_PARAMS=--o:security.seccomp=false make test` | **pass**, all 15 checks: discovery offers `edit` for all seven kinds, CheckFileInfo, GetFile, PutFile; the Drive reads back 5461 bytes with the marker; the outsider gets 404; WOPI listener not published. Took 17 s |
+| 2026-12-17 08:21 | `superit-office:candidate-38e5d6ebeb-linux-amd64`, image `sha256:8bd33fc5fd2c…` (branded, 44 languages, before the backstage fix) | linux/amd64, under Rosetta | same Drive image; Drive checkout `f422c39b2eda` | `DRIVE_DIR=<drive checkout> OFFICE_EXTRA_PARAMS=--o:security.seccomp=false make test VERSION=0.1.0` | **pass**, all 15 checks; reads back 5462 bytes |
+| 2026-12-17 09:25 | `superit-office:candidate-38e5d6ebeb-linux-arm64`, image `sha256:1f008f2e5808…` (branded, with the backstage fix) | linux/arm64, **native, as deployed** | same | `DRIVE_DIR=<drive checkout> make test PLATFORM=linux/arm64 VERSION=0.1.0` | **pass**, all 15 checks, nothing added to the deployment's options; reads back 5465 bytes |
+| 2026-12-18 09:22 | `superit-office:candidate-38e5d6ebeb-linux-amd64`, image `sha256:d82a06dfb8fd…` (branded, with the backstage fix) | linux/amd64, under Rosetta | same | `DRIVE_DIR=<drive checkout> OFFICE_EXTRA_PARAMS=--o:security.seccomp=false make test VERSION=0.1.0` | **pass**, all 15 checks; reads back 5463 bytes |
 
 The baseline run proves the harness and the host contract before any change to the product. The unbranded candidate has to pass the same command before branding is accepted (#4), and the branded one again afterwards (#5).
