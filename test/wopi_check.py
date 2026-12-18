@@ -2,26 +2,33 @@
 """WOPI communication check between a Superit Office candidate and a running Superit Drive.
 
 Drives the editor's own protocol over its websocket, the way the browser client does, so the candidate makes the
-real WOPI calls to the Drive: discovery, CheckFileInfo, GetFile and PutFile. It does not render anything or test
-the browser interface.
+real WOPI calls to the Drive: discovery, CheckFileInfo, GetFile and PutFile. Before that it loads the editor page
+over HTTP as a browser's first request does, and the scripts and stylesheets the page names. It does not run that
+code, render anything or test the browser interface.
 
-  1. Read the candidate's discovery and check it offers editing for every kind of file the Drive opens.
+  1. Read the candidate's discovery and check it offers editing for every kind of file the Drive opens, and that
+     the server's version hash is one its file server serves pages under.
   2. Wait until the Drive has read that discovery, upload a disposable blank document as a member, and open it in
      the editor through the Drive (the Drive issues the access token and WOPISrc).
-  3. Load it in the candidate (CheckFileInfo + GetFile), type a random marker, save (PutFile).
-  4. Download the file through the Drive and check that the marker is in the bytes the Drive now holds.
-  5. Check that a member without access is refused an editor token.
+  3. Post the access token to the editor URL, as the Drive's page makes the browser do, and fetch the page's
+     scripts, stylesheets and icon.
+  4. Load the document in the candidate (CheckFileInfo + GetFile), type a random marker, save (PutFile).
+  5. Download the file through the Drive and check that the marker is in the bytes the Drive now holds.
+  6. Check that a member without access is refused an editor token.
 
-Access tokens and document contents are never printed. Run by scripts/test.sh, which starts the containers.
-Standard library only.
+A failed page check does not stop the WOPI checks after it; the run fails either way. Access tokens and document
+contents are never printed. Run by scripts/test.sh, which starts the containers. Standard library only.
 This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
 If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 """
 import argparse
 import base64
+import gzip
+import html.parser
 import io
 import json
 import os
+import re
 import secrets
 import socket
 import struct
@@ -34,6 +41,19 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 DRIVE_EXTENSIONS = ["docx", "xlsx", "pptx", "odt", "ods", "odp", "csv"]
+# What a browser sends with its first request. gzip, so the server's compressed path is the one checked.
+BROWSER = {
+    "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) superit-office-wopi-check",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "en-US",
+    "Accept-Encoding": "gzip",
+}
+# The Content-Type each kind of asset must be served with: a browser refuses a script or stylesheet of another type
+# (the server sends X-Content-Type-Options: nosniff).
+ASSET_TYPES = {".js": "javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png"}
+# The client's code and style, without which the page stays blank, and the least each must weigh: far below what
+# upstream's build makes (26.04.6: 4.6 MB and 0.6 MB), far above any error page.
+MAIN_ASSETS = {"bundle.js": 1_000_000, "bundle.css": 100_000}
 results = []
 SECRETS = []
 
@@ -46,11 +66,13 @@ def scrub(text):
     return text
 
 
-def step(name, ok, detail=""):
+def step(name, ok, detail="", fatal=True):
+    """Record a check. A failed check stops the run unless fatal is False: then the checks after it still run, and
+    the run fails at the end."""
     detail = scrub(detail)
     results.append({"check": name, "ok": bool(ok), "detail": detail})
     print(f"  {'PASS' if ok else 'FAIL'}  {name}" + (f": {detail}" if detail else ""), flush=True)
-    if not ok:
+    if not ok and fatal:
         raise SystemExit(finish(1))
 
 
@@ -77,6 +99,98 @@ def drive(method, path, user, body=None, headers=None, raw=False):
             return r.status, (data if raw else (json.loads(data) if data else None))
     except urllib.error.HTTPError as e:
         return e.code, None
+
+
+# --- The editor page over HTTP, as a browser fetches it ----------------------------------------------------------
+def fetch(url, form=None, headers=None):
+    """GET url, or POST form (a dict) to it as an HTML form does. Returns the status, the headers and the body,
+    decoded if it came gzipped. An HTTP error status is returned, not raised."""
+    h = dict(BROWSER)
+    h.update(headers or {})
+    body = None
+    if form is not None:
+        body = urllib.parse.urlencode(form).encode()
+        h["Content-Type"] = "application/x-www-form-urlencoded"
+    req = urllib.request.Request(url, data=body, method="GET" if form is None else "POST", headers=h)
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            status, hdrs, data = r.status, r.headers, r.read()
+    except urllib.error.HTTPError as e:
+        status, hdrs, data = e.code, e.headers, e.read()
+    if (hdrs.get("Content-Encoding") or "").lower() == "gzip":
+        data = gzip.decompress(data)
+    return status, hdrs, data
+
+
+class PageAssets(html.parser.HTMLParser):
+    """The scripts, stylesheets and icons a page makes a browser fetch as it loads."""
+
+    def __init__(self):
+        super().__init__()
+        self.urls = []
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        rel = set((a.get("rel") or "").lower().split())
+        if tag == "script" and a.get("src"):
+            self.urls.append(a["src"])
+        elif tag == "link" and a.get("href") and rel & {"stylesheet", "icon"}:
+            self.urls.append(a["href"])
+
+
+def with_wopi_src(urlsrc, wopi_src):
+    """An editor URL from discovery's urlsrc, as a WOPI host makes it: the WOPISrc added to its query."""
+    sep = "" if urlsrc.endswith(("?", "&")) else ("&" if "?" in urlsrc else "?")
+    return urlsrc + sep + urllib.parse.urlencode({"WOPISrc": wopi_src})
+
+
+def check_editor_page(url, token, ttl):
+    """Load the editor page as the Drive's page makes a browser load it, a form POST of the access token to the
+    editor URL, then every script, stylesheet and icon the page names. Neither failure stops the run."""
+    where = urllib.parse.urlsplit(url).path
+    name = f"the editor page discovery advertises loads ({where})"
+    try:
+        status, hdrs, page = fetch(url, form={"access_token": token, "access_token_ttl": str(ttl)},
+                                   headers={"Origin": ARGS.drive_url, "Referer": ARGS.drive_url + "/"})
+    except OSError as e:
+        step(name, False, f"{type(e).__name__}: {e}", fatal=False)
+        return
+    ctype = hdrs.get("Content-Type") or "no type"
+    # The page carries the token it was posted, for its websocket: the form reached the server.
+    carries = token.encode() in page or urllib.parse.quote(token, safe="").encode() in page
+    ok = status == 200 and ctype.startswith("text/html") and b"<html" in page.lower() and carries
+    detail = f"HTTP {status}, {ctype}, {len(page)} bytes"
+    if status == 200 and not carries:
+        detail += ", without the posted token"
+    step(name, ok, detail, fatal=False)
+    if not ok:
+        return
+
+    parser = PageAssets()
+    parser.feed(page.decode("utf-8", "replace"))
+    assets = list(dict.fromkeys(urllib.parse.urljoin(url, u) for u in parser.urls))
+    bad, sizes = [], {}
+    for asset in assets:
+        path = urllib.parse.urlsplit(asset).path
+        base = path.rsplit("/", 1)[-1]
+        try:
+            st, h, body = fetch(asset, headers={"Accept": "*/*", "Referer": url})
+        except OSError as e:
+            bad.append(f"{path}: {type(e).__name__}")
+            continue
+        ct = h.get("Content-Type") or ""
+        want = ASSET_TYPES.get(os.path.splitext(base)[1].lower())
+        if st != 200 or not body or (want and want not in ct) or len(body) < MAIN_ASSETS.get(base, 1):
+            bad.append(f"{path}: HTTP {st}, {ct or 'no type'}, {len(body)} bytes")
+        if base in MAIN_ASSETS:
+            sizes[base] = len(body)
+    missing = [n for n in MAIN_ASSETS if n not in sizes]
+    if bad or missing:
+        detail = "; ".join(bad[:5] + [f"the page names no {n}" for n in missing])
+    else:
+        detail = f"{len(assets)} assets, " + ", ".join(f"{n} {sizes[n]} bytes" for n in MAIN_ASSETS)
+    step("the scripts, stylesheets and icon the page names are served", assets and not bad and not missing, detail,
+         fatal=False)
 
 
 # --- A small RFC 6455 websocket client, enough for the editor's protocol -------------------------------------------
@@ -178,9 +292,17 @@ def main():
     edit = {a.get("ext") for a in root.iter("action") if a.get("name") == "edit"}
     missing = [e for e in DRIVE_EXTENSIONS if e not in edit]
     step("discovery offers edit for " + " ".join(DRIVE_EXTENSIONS), not missing, "missing " + ", ".join(missing) if missing else "")
+    # Every editor URL discovery advertises for these kinds; step 3 loads each.
+    edit_urls = sorted({a.get("urlsrc") for a in root.iter("action")
+                        if a.get("name") == "edit" and a.get("ext") in DRIVE_EXTENSIONS and a.get("urlsrc")})
     with urllib.request.urlopen(ARGS.office_url + "/hosting/capabilities", timeout=30) as r:
         caps = json.load(r)
     print(f"        candidate reports {caps.get('productName')} {caps.get('productVersion')} ({caps.get('productVersionHash')})")
+    # Discovery's editor URLs are /browser/<hash>/cool.html. The file server maps <hash> to its files only when it is
+    # hexadecimal, and answers 404 for anything else (0.1.0 had its version string here: docs/evidence/editor-page.md).
+    version_hash = caps.get("productVersionHash") or ""
+    step("productVersionHash is hexadecimal, as the file server needs to serve /browser/<hash>/",
+         re.fullmatch(r"[0-9a-f]+", version_hash), repr(version_hash), fatal=False)
 
     # 2. The Drive has read it, and opens a disposable file for a member
     end = time.time() + 120
@@ -216,7 +338,14 @@ def main():
     token = opened["accessToken"]
     SECRETS.append(token)
 
-    # 3. Load (CheckFileInfo + GetFile), change, save (PutFile)
+    # 3. The editor page, as the browser loads it before it opens the websocket: the URL the Drive made from
+    #    discovery, and any other editor URL discovery advertises for the Drive's kinds of file
+    pages = [opened["editorUrl"]]
+    pages += [with_wopi_src(u, wopi_src) for u in edit_urls if not opened["editorUrl"].startswith(u)]
+    for page in pages:
+        check_editor_page(page, token, opened.get("accessTokenTtl", 0))
+
+    # 4. Load (CheckFileInfo + GetFile), change, save (PutFile)
     ws_base = ARGS.office_url.replace("http://", "ws://").replace("https://", "wss://")
     query = urllib.parse.urlencode({"WOPISrc": wopi_src, "access_token": token, "access_token_ttl": "0"}) + "&compat="
     ws = WebSocket(f"{ws_base}/cool/ws?{query}", ARGS.drive_url)
@@ -240,7 +369,7 @@ def main():
             pass
     step("candidate saves", saved, "" if saved else scrub(detail)[:200])
 
-    # 4. Read back through the Drive
+    # 5. Read back through the Drive
     end = time.time() + 60
     found = False
     while time.time() < end and not found:
@@ -255,10 +384,10 @@ def main():
             time.sleep(2)
     step("the Drive reads back what the candidate wrote (PutFile)", found, f"{len(body or b'')} bytes" if found else "marker not in the stored file")
 
-    # 5. Access stays the Drive's
+    # 6. Access stays the Drive's
     code, _ = drive("POST", f"/api/places/{place_id}/items/{item_id}/office", ARGS.outsider)
     step("a member without access gets no editor token", code in (403, 404), f"HTTP {code}")
-    return finish(0)
+    return finish(0 if all(r["ok"] for r in results) else 1)
 
 
 if __name__ == "__main__":
