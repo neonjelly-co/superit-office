@@ -100,22 +100,44 @@ Then it publishes, in an order chosen so that a failure leaves as little public 
 
 | Step | Visible to |
 | --- | --- |
-| 1. Stage the release files in `dist/0.1.0/release/assets`. The source archive is compressed to `.tar.xz`: as a tar it is over GitHub's 2 GiB limit per file | This machine |
+| 1. Stage the release files in `dist/0.1.0/release/assets`. The source archive is cut into parts of 1 GiB: as one file it is over GitHub's 2 GiB limit per file (below) | This machine |
 | 2. Create a draft release `v0.1.0` for the commit | Maintainers |
-| 3. Upload the source archive, both SBOMs, components lists, notices and platform manifests, the release manifest, the licence and the notice | Maintainers |
+| 3. Upload the source archive's parts, both SBOMs, components lists, notices and platform manifests, the release manifest, the licence and the notice | Maintainers |
 | 4. Push each platform image as `0.1.0-linux-amd64` and `0.1.0-linux-arm64` | Maintainers on a package's first push, everyone after |
 | 5. Create the index `0.1.0` of those two manifests | As step 4 |
 | 6. Pull the index and both platform manifests and configurations with an anonymous token. Stop if that fails | |
 | 7. Write `superit-office-0.1.0-revisions.json` and `SHA256SUMS`, and upload them | Maintainers |
 | 8. Create the annotated tag `v0.1.0` and push it | Everyone |
 | 9. Publish the release, with notes that give the index digest | Everyone |
-| 10. Download every release file without credentials and compare it with the staged one | |
+| 10. Download every release file without credentials and compare it with the staged one. Check that the downloaded parts join into the source archive | |
 
 Then it writes `dist/0.1.0/release/record.json` with the index digest and the release URL, and prints them for `docs/evidence/` and the release issue.
 
 The large uploads go to a draft first, so a failed upload leaves nothing public. Every file is attached before the release is published, which also suits GitHub's immutable releases. The tag and the release come last, after anyone can pull the image, so no release page points at an image that cannot be pulled.
 
-The release files are named `superit-office-0.1.0-src.tar.xz`, `superit-office-0.1.0-<platform>.{sbom.spdx.json,components.json,THIRD-PARTY-NOTICES.txt,manifest.json}`, `superit-office-0.1.0-release-manifest.json`, `superit-office-0.1.0-MPL-2.0.txt`, `superit-office-0.1.0-NOTICE.md`, `superit-office-0.1.0-revisions.json` and `SHA256SUMS`. The revisions file holds the source tag and commit, the upstream tag and revision, the lock digest, the base image digests, the index digest, and per platform the manifest and config digests and the candidate image ID. The source archive decompresses to the exact tar that `make sources` wrote and `make compliance` checked.
+The release files are named `superit-office-0.1.0-src.tar.part001`, `.part002` and so on, `superit-office-0.1.0-<platform>.{sbom.spdx.json,components.json,THIRD-PARTY-NOTICES.txt,manifest.json}`, `superit-office-0.1.0-release-manifest.json`, `superit-office-0.1.0-MPL-2.0.txt`, `superit-office-0.1.0-NOTICE.md`, `superit-office-0.1.0-revisions.json` and `SHA256SUMS`. The revisions file holds the source tag and commit, the upstream tag and revision, the lock digest, the base image digests, the index digest, per platform the manifest and config digests and the candidate image ID, and the source archive's digest, size and parts. `SHA256SUMS` lists every release file, each part included.
+
+### The source archive in parts
+
+The source archive is the tar that `make sources` wrote and `make compliance` checked, whose SHA-256 each platform's `manifest.json` and `SHA256SUMS` and the release manifest name. For 0.1.0 it is about 4.65 GB: the upstream archive (1.78 GB), the core's translations (0.68 GB), the 121 third-party tarballs the core used (2.19 GB, one font archive alone 1.16 GB), and this repository. GitHub takes release files under 2 GiB.
+
+`make release` cuts the tar into parts of 1 GiB, the last one shorter, named `superit-office-0.1.0-src.tar.part001` onwards. The number of parts follows from the tar's size in the release manifest: five for 0.1.0. A recipient joins them in order and checks the result against that digest, with standard tools only:
+
+```sh
+cat superit-office-0.1.0-src.tar.part* > superit-office-0.1.0-src.tar
+echo "<sha256 from the release notes>  superit-office-0.1.0-src.tar" | sha256sum -c -   # shasum -a 256 -c - on macOS
+```
+
+The joined file is the tar itself, byte for byte, not a file that unpacks to it. The release notes give the commands with the digest filled in.
+
+A cut is a pure function of the tar and the part size, so every run stages the same parts from the same tar, on any machine, also after `dist/0.1.0/release` is lost and a run resumes a draft holding parts already. Step 1 keeps the staged parts when, joined, they have the tar's digest, and otherwise writes them all again: for 0.1.0 on the build Mac, 9 s to cut, 4 s to check and keep. Step 10 downloads each part without credentials and checks that the downloads, joined, have the tar's digest.
+
+`SIO_SOURCE_PART_BYTES` sets another part size, for tests. A release keeps the default: a run that resumes a draft holding parts of another cut is refused (Recovery, below).
+
+Considered and not chosen:
+
+- Compressing the tar. With xz at preset 6 it is still over the limit: 2,559,120,644 bytes after 32 minutes on one thread, 2,577,414,580 after 196 s on 14 (`xz -T0`). Compression saves about 2.1 GB of download, mostly in the upstream and translations archives, but a compressor's output depends on its version, threads and memory limit. A run that lost its staged file could not reproduce the bytes it had uploaded, and a recipient would need xz to get to the tar the evidence names.
+- One archive per component (upstream, translations, third-party tarballs, distribution). The third-party tarballs alone are over the limit, and the upstream archive is close to it, so those would be cut too. The pieces would no longer be the one tar the evidence names.
 
 ### One index from two local images
 
@@ -142,7 +164,7 @@ Whether ghcr.io answers "not found" for a tag in a package that does not exist y
 
 ### Dry run
 
-`make release VERSION=0.1.0 DRY_RUN=1` runs every check above, including the read-only queries of origin, GitHub and the registry. It stages the release files, and prints each publishing command (`gh release create`, `gh release upload`, `docker tag`, `docker push`, `docker buildx imagetools create`, `git tag`, `git push`, `gh release edit`) instead of running it. It writes no journal. Exit 0 means a real run would get past every check. Compressing the source archive takes minutes the first time; the real run reuses the staged file.
+`make release VERSION=0.1.0 DRY_RUN=1` runs every check above, including the read-only queries of origin, GitHub and the registry. It stages the release files, and prints each publishing command (`gh release create`, `gh release upload`, `docker tag`, `docker push`, `docker buildx imagetools create`, `git tag`, `git push`, `gh release edit`) instead of running it. It writes no journal. Exit 0 means a real run would get past every check. The real run keeps the source archive's parts the dry run staged.
 
 ### Recovery from partial publication
 
@@ -157,6 +179,7 @@ A run that started publishing keeps a journal, `dist/0.1.0/release/journal`. Its
 | Exit 4 at step 10: a release file does not download | Look at the file on the release page. Run again; it repeats only the checks |
 | The journal is lost (another clone, `dist/` cleaned), the candidates are the same | Run with `SIO_RESUME=1`. Everything published must still match the local candidates exactly |
 | An unfinished upload on the draft | `gh release delete-asset v0.1.0 <file>` on the draft, then run again |
+| The draft holds files the run does not release, or parts with other digests: parts of another cut (`SIO_SOURCE_PART_BYTES`), or a file added by hand | Run with the part size of the run that uploaded them, the default unless it was set. Otherwise delete those files from the draft, which was never public, and run again |
 | Something published differs from the candidates: another image under a tag, a release for another commit, a file with another digest | Stop. Find out who published it and from what. Do not overwrite or move it. If the version cannot be completed as it is, leave it and release the next patch version |
 | The release is out, then found to be broken | Never republish a version. Release the next patch version |
 

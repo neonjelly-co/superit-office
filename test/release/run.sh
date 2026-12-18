@@ -7,7 +7,9 @@
 # Each platform's candidate goes through the real build.sh, source-archive.sh and check-compliance.sh (with the
 # image build, the SBOM and the image export faked); only the WOPI run's summary is written by hand, as test.sh
 # writes it. Then it shows the manifest and the release refusing what they must refuse, a dry run, and a release
-# against the fakes that is interrupted, stopped by a private package, resumed and completed.
+# against the fakes that is interrupted, stopped by a private package, resumed and completed. From the second dry run
+# on, the source archive is larger than the part size (SIO_SOURCE_PART_BYTES, a tenth of the tar instead of 1 GiB),
+# so the release cuts it into parts, uploads, checks and downloads them, and they must join into the tar again.
 #
 # This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
 # If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
@@ -30,7 +32,8 @@ for t in docker gh curl; do
   [ "$(command -v "$t")" = "$tmp/bin/$t" ] || { echo "error: the fake $t is not first on PATH; stopping" >&2; exit 1; }
 done
 unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN GH_HOST SIO_CACHE SIO_WORK SIO_RESUME DRY_RUN \
-  VERSION PLATFORM BRANDING IMAGE EVIDENCE SIO_ALLOW_DIRTY SIO_JOBS FAKE_FAIL FAKE_BUILD_SALT SIO_ACCEPT_EMULATED_WOPI
+  VERSION PLATFORM BRANDING IMAGE EVIDENCE SIO_ALLOW_DIRTY SIO_JOBS FAKE_FAIL FAKE_BUILD_SALT SIO_ACCEPT_EMULATED_WOPI \
+  SIO_SOURCE_PART_BYTES
 export GH_CONFIG_DIR="$tmp/gh" DOCKER_CONFIG="$tmp/docker"
 export SIO_IMAGE_REPO=ghcr.invalid/example-org/superit-office SIO_GITHUB_REPO=example-org/superit-office
 export FAKE_SOURCE_URL="https://github.com/$SIO_GITHUB_REPO"
@@ -266,16 +269,63 @@ grep -F 'DRY RUN' "$tmp/out.txt" | sed 's/^ */    /' | cut -c1-200
 [ -z "$(git -C "$fx" tag)" ] && [ -z "$(git --git-dir "$FAKE_ORIGIN" tag)" ] || { echo "FAIL: the dry run made a tag"; exit 1; }
 [ ! -f "$fx/dist/0.1.0/release/journal" ] || { echo "FAIL: the dry run wrote a journal"; exit 1; }
 echo "  ok   no publishing command ran, no tag, no journal"
+tar_file="$fx/dist/0.1.0/source/superit-office-0.1.0-src.tar"
+tar_sha="$(jq -r .source_archive.sha256 "$fx/dist/0.1.0/release-manifest.json")"
+tar_bytes="$(jq -r .source_archive.bytes "$fx/dist/0.1.0/release-manifest.json")"
+staged="$fx/dist/0.1.0/release/assets"
+src_parts() { (cd "$1" && ls | grep '^superit-office-0\.1\.0-src\.tar\.' || true); }
+[ "$(src_parts "$staged")" = superit-office-0.1.0-src.tar.part001 ] && cmp -s "$tar_file" "$staged/superit-office-0.1.0-src.tar.part001" ||
+  { echo "FAIL: a source archive under the part size is not staged as one part, the tar itself:"; src_parts "$staged"; exit 1; }
+echo "  ok   the source archive ($tar_bytes bytes), under the part size of 1 GiB, is staged as one part: the tar itself"
+
+# ==================================================================================================================
+section "a source archive larger than the part size is cut into parts that join into it"
+expect 1 "SIO_SOURCE_PART_BYTES must be a number of bytes under GitHub's limit" in_repo env SIO_SOURCE_PART_BYTES=2147483648 scripts/release.sh 0.1.0
+expect 1 "SIO_SOURCE_PART_BYTES must be a number of bytes under GitHub's limit" in_repo env SIO_SOURCE_PART_BYTES=1G scripts/release.sh 0.1.0
+expect 1 "SIO_SOURCE_PART_BYTES must be a number of bytes under GitHub's limit" in_repo env SIO_SOURCE_PART_BYTES=0 scripts/release.sh 0.1.0
+# From here on, as if the tar were over GitHub's limit: at least ten parts, so the order of part010 counts too.
+export SIO_SOURCE_PART_BYTES=$((tar_bytes / 11 + 1))
+parts=$(((tar_bytes + SIO_SOURCE_PART_BYTES - 1) / SIO_SOURCE_PART_BYTES))
+[ "$parts" -ge 10 ] || { echo "FAIL: the fixture's archive makes $parts parts, not at least 10"; exit 1; }
+expect 0 "cut into $parts part(s) of at most $SIO_SOURCE_PART_BYTES bytes" in_repo env DRY_RUN=1 scripts/release.sh 0.1.0
+[ "$(src_parts "$staged" | wc -l | tr -d ' ')" = "$parts" ] && [ "$(src_parts "$staged" | tail -n 1)" = "$(printf 'superit-office-0.1.0-src.tar.part%03d' "$parts")" ] ||
+  { echo "FAIL: not $parts parts staged:"; src_parts "$staged"; exit 1; }
+[ "$(cd "$staged" && cat superit-office-0.1.0-src.tar.part* | shasum -a 256 | cut -d' ' -f1)" = "$tar_sha" ] ||
+  { echo "FAIL: the staged parts do not join into the tar"; exit 1; }
+for f in $(src_parts "$staged" | sed '$d'); do
+  [ "$(wc -c <"$staged/$f" | tr -d ' ')" = "$SIO_SOURCE_PART_BYTES" ] || { echo "FAIL: $f is not $SIO_SOURCE_PART_BYTES bytes"; exit 1; }
+done
+[ "$(grep -c 'DRY RUN gh release upload v0.1.0 .*src\.tar\.part' "$tmp/out.txt")" = "$parts" ] ||
+  { echo "FAIL: the dry run does not upload each part"; grep 'DRY RUN gh release upload' "$tmp/out.txt"; exit 1; }
+echo "  ok   $parts parts of $SIO_SOURCE_PART_BYTES bytes, the last one shorter, each uploaded; cat …part* gives back the tar ($tar_sha)"
+expect 0 "staged already in $parts part(s) that join into it" in_repo env DRY_RUN=1 scripts/release.sh 0.1.0
+printf 'X' | dd of="$staged/superit-office-0.1.0-src.tar.part004" bs=1 seek=100 conv=notrunc 2>/dev/null
+expect 0 "cut into $parts part(s)" in_repo env DRY_RUN=1 scripts/release.sh 0.1.0
+[ "$(cd "$staged" && cat superit-office-0.1.0-src.tar.part* | shasum -a 256 | cut -d' ' -f1)" = "$tar_sha" ] ||
+  { echo "FAIL: a changed part was kept"; exit 1; }
+echo "  ok   a staged part changed by one byte is not kept: the tar is cut again"
 
 # ==================================================================================================================
 section "make release against the fakes, interrupted while creating the index"
 expect 1 "simulated failure" in_repo env FAKE_FAIL="docker buildx imagetools create" scripts/release.sh 0.1.0
 sed 's/^/    journal: /' "$fx/dist/0.1.0/release/journal" | cut -c1-150
+[ "$(grep -c ' done upload superit-office-0.1.0-src.tar.part' "$fx/dist/0.1.0/release/journal")" = "$parts" ] ||
+  { echo "FAIL: the journal does not record $parts parts uploaded"; exit 1; }
 
 section "without its journal the interrupted release is refused as an existing version"
 mv "$fx/dist/0.1.0/release/journal" "$tmp/journal"
 expect 3 "SIO_RESUME=1 continues it" release 0.1.0
 mv "$tmp/journal" "$fx/dist/0.1.0/release/journal"
+
+section "resuming refuses parts of another cut on the draft, and replaces none"
+uploaded="$(gh release view v0.1.0 -R "$SIO_GITHUB_REPO" --json assets | jq -c '[.assets[] | [.name, .digest]]')"
+expect 3 "which this run does not release: parts of the source archive cut at another SIO_SOURCE_PART_BYTES" \
+  in_repo env SIO_SOURCE_PART_BYTES=$((tar_bytes / 2 + 1)) scripts/release.sh 0.1.0
+expect 3 "superit-office-0.1.0-src.tar.part001 on v0.1.0 is sha256:" \
+  in_repo env SIO_SOURCE_PART_BYTES=$((tar_bytes / 13 + 1)) scripts/release.sh 0.1.0
+[ "$(gh release view v0.1.0 -R "$SIO_GITHUB_REPO" --json assets | jq -c '[.assets[] | [.name, .digest]]')" = "$uploaded" ] ||
+  { echo "FAIL: the draft's files changed"; exit 1; }
+echo "  ok   the draft still holds the same $parts parts and files"
 
 section "resuming refuses an image that is not the candidate"
 snapshot
@@ -284,11 +334,15 @@ docker push "$SIO_IMAGE_REPO:0.1.0-linux-arm64" >/dev/null
 expect 3 "which is not the linux/arm64 candidate. Never overwritten" release 0.1.0
 restore
 
-section "resuming as a dry run skips what is done"
+section "resuming as a dry run skips what is done, with the staged files lost: the same tar stages the same parts"
+rm -rf "$staged"
 : >"$FAKE_STATE/calls.log"
 expect 0 "is the candidate already" in_repo env DRY_RUN=1 scripts/release.sh 0.1.0
-grep -E 'DRY RUN|already' "$tmp/out.txt" | sed 's/^ */    /' | cut -c1-200
+grep -E 'DRY RUN|already|cut into' "$tmp/out.txt" | sed 's/^ */    /' | cut -c1-200
 [ -z "$(publishing_calls)" ] || { echo "FAIL: the dry run published:"; publishing_calls; exit 1; }
+[ "$(grep -c 'src\.tar\.part[0-9]*: on v0.1.0 already, identical' "$tmp/out.txt")" = "$parts" ] ||
+  { echo "FAIL: the parts staged again are not the ones on the draft"; exit 1; }
+echo "  ok   all $parts parts staged again are identical to those on the draft"
 
 section "resuming with the package still private stops before the tag and the release"
 expect 4 "change the visibility to Public" release 0.1.0
@@ -308,9 +362,25 @@ jq -e --arg idx "$idx" --arg a "$(env_get linux-amd64 id)" --arg b "$(env_get li
 echo "  ok   the index $idx holds exactly the two candidate image IDs, and names the source repository"
 [ "$(git --git-dir "$FAKE_ORIGIN" rev-parse 'refs/tags/v0.1.0^{commit}')" = "$commit" ] || { echo "FAIL: tag"; exit 1; }
 echo "  ok   v0.1.0 on origin is $commit"
-jq -e '.releases["example-org/superit-office"]["v0.1.0"] | (.isDraft | not) and (.assets | length) == 14' "$FAKE_STATE/github.json" >/dev/null ||
-  { echo "FAIL: the release is not published with 14 files"; exit 1; }
-echo "  ok   the release is published with 14 files"
+files=$((13 + parts))
+jq -e --argjson n "$files" '.releases["example-org/superit-office"]["v0.1.0"] | (.isDraft | not) and (.assets | length) == $n' "$FAKE_STATE/github.json" >/dev/null ||
+  { echo "FAIL: the release is not published with $files files"; exit 1; }
+echo "  ok   the release is published with $files files: $parts parts of the source archive and 13 others"
+published="$FAKE_STATE/releases/example-org_superit-office/v0.1.0"
+grep -qF "PASS  the downloaded parts join into superit-office-0.1.0-src.tar, sha256 $tar_sha" "$tmp/out.txt" ||
+  { echo "FAIL: the download check did not join the parts"; exit 1; }
+(cd "$published" && shasum -a 256 -c --quiet SHA256SUMS) &&
+  [ "$(awk '{print $2}' "$published/SHA256SUMS" | LC_ALL=C sort)" = "$(ls "$published" | grep -vx SHA256SUMS | LC_ALL=C sort)" ] ||
+  { echo "FAIL: SHA256SUMS does not check every published file"; cat "$published/SHA256SUMS"; exit 1; }
+[ "$(cd "$published" && cat superit-office-0.1.0-src.tar.part* | shasum -a 256 | cut -d' ' -f1)" = "$tar_sha" ] ||
+  { echo "FAIL: the published parts do not join into the tar"; exit 1; }
+jq -e --arg sha "$tar_sha" --argjson bytes "$tar_bytes" --argjson n "$parts" '.source_archive |
+    .file == "superit-office-0.1.0-src.tar" and .sha256 == $sha and .bytes == $bytes and (.parts | length) == $n
+    and ([.parts[].bytes] | add) == $bytes and .parts[0].file == "superit-office-0.1.0-src.tar.part001"
+    and .join == "cat superit-office-0.1.0-src.tar.part* > superit-office-0.1.0-src.tar"' \
+  "$published/superit-office-0.1.0-revisions.json" >/dev/null ||
+  { echo "FAIL: revisions.json does not describe the parts"; jq .source_archive "$published/superit-office-0.1.0-revisions.json"; exit 1; }
+echo "  ok   as a recipient: SHA256SUMS checks every file, cat …part* gives back the tar, revisions.json lists the $parts parts"
 jq -e --arg idx "$idx" '.image.digest == $idx and (.release_url | test("/releases/tag/v0.1.0$"))' "$fx/dist/0.1.0/release/record.json" >/dev/null ||
   { echo "FAIL: the record"; exit 1; }
 echo "  ok   dist/0.1.0/release/record.json: $(jq -c '{digest: .image.digest[0:19], release_url}' "$fx/dist/0.1.0/release/record.json")"
@@ -322,6 +392,11 @@ grep -qF -- "- linux/amd64: passed only under emulation, with \`--o:security.sec
   grep -qF -- "- linux/arm64: passed as deployed (native)" "$fx/dist/0.1.0/release/notes.md" ||
   { echo "FAIL: the release notes do not say how each platform passed"; cat "$fx/dist/0.1.0/release/notes.md"; exit 1; }
 echo "  ok   the release notes say linux/amd64 passed only under emulation with the option, linux/arm64 as deployed"
+grep -qF -- "\`superit-office-0.1.0-src.tar.part001\` to \`$(printf 'superit-office-0.1.0-src.tar.part%03d' "$parts")\`, $parts files" "$fx/dist/0.1.0/release/notes.md" &&
+  grep -qxF -- "  cat superit-office-0.1.0-src.tar.part* > superit-office-0.1.0-src.tar" "$fx/dist/0.1.0/release/notes.md" &&
+  grep -qxF -- "  echo \"$tar_sha  superit-office-0.1.0-src.tar\" | sha256sum -c -" "$fx/dist/0.1.0/release/notes.md" ||
+  { echo "FAIL: the release notes do not say how to join the parts"; cat "$fx/dist/0.1.0/release/notes.md"; exit 1; }
+echo "  ok   the release notes name the parts and how to join and check them"
 
 section "a released version is never published again"
 expect 3 "is released already" release 0.1.0

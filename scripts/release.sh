@@ -2,7 +2,7 @@
 # make release VERSION=x.y.z: the only command that publishes. It publishes the two candidates that
 # dist/<version>/release-manifest.json ties together (make manifest), from a clean checkout of a commit on origin/main.
 #
-#    1. stage the release files in dist/<version>/release/assets (local; the source archive is compressed)
+#    1. stage the release files in dist/<version>/release/assets (local; the source archive is cut into parts)
 #    2. a draft GitHub release v<version> (a draft is visible to maintainers only)
 #    3. the release files, uploaded to the draft
 #    4. each platform image, pushed as <image>:<version>-linux-amd64 and <image>:<version>-linux-arm64
@@ -22,6 +22,8 @@
 #   DRY_RUN=1     run every check and the local staging, and print each publishing command instead of running it
 #   SIO_RESUME=1  resume although the journal is lost; everything already published must still match exactly
 #   SIO_IMAGE_REPO, SIO_GITHUB_REPO  (default ghcr.io/neonjelly-co/superit-office, neonjelly-co/superit-office)
+#   SIO_SOURCE_PART_BYTES  the size of the source archive's parts (default 1 GiB). For tests: a release, and every
+#                 run that resumes it, keeps the default
 #
 # Needs: gh logged in (gh auth login), and for the push a Docker login to the registry with a token that may write
 # packages. Exit 2: bad usage. 3: refused. 4: stopped after publishing something, because a check without
@@ -54,6 +56,10 @@ GITHUB_REPO="${SIO_GITHUB_REPO:-neonjelly-co/superit-office}"
 SOURCE_URL="https://github.com/$GITHUB_REPO"
 PLATFORMS="linux/amd64 linux/arm64"
 ASSET_LIMIT=2147483648 # GitHub takes release files under 2 GiB
+# The source archive is larger, and is released as parts of this size (the last one shorter). docs/release.md says why.
+PART_BYTES="${SIO_SOURCE_PART_BYTES:-1073741824}"
+[[ "$PART_BYTES" =~ ^[1-9][0-9]{0,15}$ ]] && [ "$PART_BYTES" -lt "$ASSET_LIMIT" ] ||
+  die "SIO_SOURCE_PART_BYTES must be a number of bytes under GitHub's limit of $ASSET_LIMIT, not $PART_BYTES"
 tag="v$version"
 P="superit-office-$version" # every release file is named after it
 out="dist/$version"
@@ -205,10 +211,17 @@ remote_tag_commit() {
 }
 local_tag_commit() { git rev-parse -q --verify "refs/tags/$tag^{commit}" || true; }
 
+# The source archive's parts, in order (set once the release manifest is checked).
+SOURCE_PARTS=""
+source_parts() { printf '%s' "$SOURCE_PARTS"; }
+size_words() {
+  if [ $(($1 % 1073741824)) = 0 ]; then echo "$(($1 / 1073741824)) GiB"; elif [ $(($1 % 1048576)) = 0 ]; then echo "$(($1 / 1048576)) MiB"; else echo "$1 bytes"; fi
+}
+
 # The release files known before anything is pushed, the source archive first (the largest, the likeliest to fail).
 static_assets() {
   local p f
-  echo "$P-src.tar.xz"
+  source_parts
   for p in $PLATFORMS; do
     for f in sbom.spdx.json components.json THIRD-PARTY-NOTICES.txt manifest.json; do echo "$P-${p//\//-}.$f"; done
   done
@@ -253,6 +266,14 @@ VERSION="$version" "$ROOT/scripts/release-manifest.sh" --check ||
   refuse "$manifest does not match the candidates, their evidence or this checkout (above)"
 manifest_sha="$(sha256_of "$manifest")"
 [ "$(mf .version)" = "$version" ] && [ "$(mf .distribution.commit)" = "$commit" ] || refuse "$manifest is not for $version at $commit"
+# As many parts as the tar's size takes, the last one shorter
+tar_bytes="$(mf .source_archive.bytes)"
+[[ "$tar_bytes" =~ ^[0-9]+$ ]] || refuse "$manifest gives no size of the source archive"
+parts=$(((tar_bytes + PART_BYTES - 1) / PART_BYTES))
+[ "$parts" -ge 1 ] || parts=1
+[ "$parts" -le 999 ] || refuse "the source archive would be $parts parts of $PART_BYTES bytes, more than a release can hold"
+for ((i = 1; i <= parts; i++)); do SOURCE_PARTS="$SOURCE_PARTS$(printf '%s-src.tar.part%03d' "$P" "$i")"$'\n'; done
+echo "  source archive: $tar_bytes bytes, released in $parts part(s) of at most $(size_words "$PART_BYTES")"
 for p in $PLATFORMS; do
   t="$(mf ".platforms[\"$p\"].image.tag")"
   src="$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.source"}}' "$t")"
@@ -315,6 +336,8 @@ else
   [ "$lt" = "" ] || [ "$lt" = "$commit" ] || refuse "the tag $tag in this clone points at $lt, not $commit"
   [ "$rt" = "" ] || [ "$rt" = "$commit" ] || refuse "the tag $tag on origin points at $rt, not $commit. Never moved; see docs/release.md, Recovery."
   [ "$REL" = absent ] || [ "$REL_TARGET" = "$commit" ] || refuse "the GitHub release $tag is for $REL_TARGET, not $commit"
+  extra="$(comm -23 <(jq -r '.assets[].name' "$scratch/release.json" | LC_ALL=C sort) <(all_assets | LC_ALL=C sort) | xargs)"
+  [ -z "$extra" ] || refuse "the GitHub release $tag holds $extra, which this run does not release: parts of the source archive cut at another SIO_SOURCE_PART_BYTES, or a file added by hand. Never replaced; see docs/release.md, Recovery."
 fi
 
 # The first publication of a package is private on ghcr.io; say so now rather than after the push.
@@ -343,27 +366,65 @@ step_stage() {
   stage_copy "$manifest" "$P-release-manifest.json"
   stage_copy licenses/MPL-2.0.txt "$P-MPL-2.0.txt"
   stage_copy licenses/NOTICE.md "$P-NOTICE.md"
-  # The source archive, compressed: a plain tar of the upstream tree and the engine's tarballs is over 2 GiB.
-  local tar_file tar_sha xz got
+  # The source archive, the tar the release manifest names, cut into parts: as one file it is over GitHub's limit.
+  # A plain cut, so the same tar always gives the same parts. Parts staged already are kept if, joined, they are
+  # that tar; otherwise all are written again. Parts of another cut are removed (here, not from the release).
+  local tar_file tar_sha started
   tar_file="$out/$(mf .source_archive.path)"
   tar_sha="$(mf .source_archive.sha256)"
-  xz="$assets/$P-src.tar.xz"
-  if [ -f "$xz" ] && [ "$(cat "$rel/src.tar.xz.from" 2>/dev/null)" = "$tar_sha $(sha256_of "$xz")" ]; then
-    echo "  $P-src.tar.xz: compressed already, from $(basename "$tar_file")"
-  else
-    echo "  compressing $(basename "$tar_file") ($(($(mf .source_archive.bytes) / 1048576)) MiB) to $P-src.tar.xz; this takes minutes"
-    got="$(python3 -I -c '
-import hashlib, lzma, sys
-h = hashlib.sha256()
-with open(sys.argv[1], "rb") as src, lzma.open(sys.argv[2], "wb", preset=6) as dst:
-    for chunk in iter(lambda: src.read(1 << 20), b""):
-        h.update(chunk)
-        dst.write(chunk)
-print(h.hexdigest())' "$tar_file" "$xz.part")"
-    [ "$got" = "$tar_sha" ] || refuse "$(basename "$tar_file") changed while it was compressed"
-    mv "$xz.part" "$xz"
-    echo "$tar_sha $(sha256_of "$xz")" >"$rel/src.tar.xz.from"
-  fi
+  started="$SECONDS"
+  python3 -I -c '
+import hashlib, os, sys
+tar, want_sha, want_bytes, part_bytes, assets, base = sys.argv[1:7]
+want_bytes, part_bytes = int(want_bytes), int(part_bytes)
+size = os.stat(tar).st_size
+if size != want_bytes:
+    sys.exit(f"{tar} has {size} bytes; the release manifest says {want_bytes}")
+n = max(1, -(-size // part_bytes))
+parts =[("%s.part%03d" % (base, i + 1), min(part_bytes, size - i * part_bytes)) for i in range(n)]
+names = {name for name, _ in parts}
+for f in sorted(os.listdir(assets)):
+    if f.startswith(base + ".part") and f not in names:
+        os.remove(os.path.join(assets, f))
+        print(f"  removed {f}, a part of another cut")
+BLOCK = 1 << 20
+
+def staged():
+    joined = hashlib.sha256()
+    for name, length in parts:
+        p = os.path.join(assets, name)
+        if not os.path.isfile(p) or os.path.getsize(p) != length:
+            return False
+        with open(p, "rb") as f:
+            for block in iter(lambda: f.read(BLOCK), b""):
+                joined.update(block)
+    return joined.hexdigest() == want_sha
+
+if staged():
+    print(f"  {base}: staged already in {n} part(s) that join into it")
+    sys.exit(0)
+whole = hashlib.sha256()
+with open(tar, "rb") as src:
+    for name, length in parts:
+        with open(os.path.join(assets, name + ".tmp"), "wb") as dst:
+            left = length
+            while left:
+                block = src.read(min(BLOCK, left))
+                if not block:
+                    sys.exit(f"{tar} ended early")
+                whole.update(block)
+                dst.write(block)
+                left -= len(block)
+    if src.read(1) or whole.hexdigest() != want_sha:
+        for name, _ in parts:
+            os.remove(os.path.join(assets, name + ".tmp"))
+        sys.exit(f"{tar} changed while it was cut into parts: it is not the archive the release manifest names")
+for name, _ in parts:
+    os.replace(os.path.join(assets, name + ".tmp"), os.path.join(assets, name))
+print(f"  {base}: cut into {n} part(s) of at most {part_bytes} bytes")
+' "$tar_file" "$tar_sha" "$(mf .source_archive.bytes)" "$PART_BYTES" "$assets" "$P-src.tar" ||
+    refuse "the source archive could not be staged (above)"
+  echo "  joined in order, the parts are $(basename "$tar_file"), sha256 $tar_sha ($((SECONDS - started)) s)"
   for n in $(static_assets); do
     size="$(wc -c <"$assets/$n" | tr -d ' ')"
     [ "$size" -lt "$ASSET_LIMIT" ] || refuse "$n is $size bytes; GitHub takes release files under 2 GiB"
@@ -485,11 +546,16 @@ step_revisions() {
     step_upload "$P-revisions.json" SHA256SUMS
     return 0
   fi
+  local n
+  (cd "$assets" && for n in $(static_assets); do printf '%s  %s\n' "$(sha256_of "$n")" "$n"; done) >"$scratch/sums"
+  for n in $(source_parts); do
+    printf '%s %s %s\n' "$n" "$(awk -v f="$n" '$2 == f {print $1}' "$scratch/sums")" "$(wc -c <"$assets/$n" | tr -d ' ')"
+  done | jq -R -s 'split("\n") | map(select(length > 0) | split(" ") | {file: .[0], sha256: .[1], bytes: (.[2] | tonumber)})' >"$scratch/parts.json"
   jq -n --arg version "$version" --arg tag "$tag" --arg commit "$commit" --arg repo "$SOURCE_URL" \
     --arg image "$IMAGE_REPO" --arg index "$INDEX_DIGEST" \
     --arg a "$(pvar digest linux/amd64)" --arg ac "$(pvar config linux/amd64)" \
     --arg b "$(pvar digest linux/arm64)" --arg bc "$(pvar config linux/arm64)" \
-    --arg archive "$P-src.tar.xz" --arg archive_sha "$(sha256_of "$assets/$P-src.tar.xz")" \
+    --arg archive "$P-src.tar" --slurpfile parts "$scratch/parts.json" \
     --arg manifest_file "$P-release-manifest.json" --arg manifest_sha "$manifest_sha" \
     --slurpfile m "$manifest" --slurpfile l "$LOCK" \
     'def platform($p; $d; $c): {tag: ($image + ":" + $version + "-" + ($p | sub("/"; "-"))), manifest_digest: $d,
@@ -503,19 +569,22 @@ step_revisions() {
       image: {index: ($image + ":" + $version), digest: $index, pinned: ($image + "@" + $index),
               platforms: {"linux/amd64": platform("linux/amd64"; $a; $ac), "linux/arm64": platform("linux/arm64"; $b; $bc)}},
       base_image: ($l[0].base_images.ubuntu | {reference, index_digest, platforms}),
-      source_archive: {file: $archive, sha256: $archive_sha,
-                       decompresses_to: {file: ($m[0].source_archive.path | sub("^source/"; "")), sha256: $m[0].source_archive.sha256}},
+      source_archive: {file: $archive, sha256: $m[0].source_archive.sha256, bytes: $m[0].source_archive.bytes,
+                       parts: $parts[0], join: ("cat " + $archive + ".part* > " + $archive)},
       release_manifest: {file: $manifest_file, sha256: $manifest_sha}}' >"$assets/$P-revisions.json"
-  local n
-  (cd "$assets" && for n in $(static_assets) "$P-revisions.json"; do printf '%s  %s\n' "$(sha256_of "$n")" "$n"; done) >"$assets/SHA256SUMS"
+  { cat "$scratch/sums" && printf '%s  %s\n' "$(sha256_of "$assets/$P-revisions.json")" "$P-revisions.json"; } >"$assets/SHA256SUMS"
   write_notes
   step_upload "$P-revisions.json" SHA256SUMS
 }
 
 write_notes() {
-  local a b checks
+  local a b checks parts count src_files
   a="$(pvar digest linux/amd64)"
   b="$(pvar digest linux/arm64)"
+  parts="$(source_parts)"
+  count="$(wc -l <<<"$parts" | tr -d ' ')"
+  src_files="\`$(head -n 1 <<<"$parts")\`"
+  [ "$count" = 1 ] || src_files="$src_files to \`$(tail -n 1 <<<"$parts")\`, $count files"
   # How each platform passed the WOPI checks: as deployed, or under emulation with an option the manifest accepted.
   checks="$(jq -r '.platforms | to_entries[] | .key as $p | .value.wopi |
     if .as_deployed then "- \($p): passed as deployed (\(.execution // "native or emulated, not recorded")), and the licence and asset checks."
@@ -537,14 +606,21 @@ One image index for two platforms, with no \`latest\` tag:
 
 ## Files
 
-- \`$P-src.tar.xz\`: the complete corresponding source. It decompresses to \`$(basename "$(mf .source_archive.path)")\` (sha256 \`$(mf .source_archive.sha256)\`): the upstream source and the office core's translations, every third-party tarball the office core used, and this repository at $tag. \`BUILDING.md\` inside says how to rebuild the image.
+- $src_files: the complete corresponding source, one tar cut into parts of $(size_words "$PART_BYTES") (the last one shorter), because GitHub takes release files under 2 GiB. Join them in order, and check the result against the digest the release manifest names:
+
+  \`\`\`
+  cat $P-src.tar.part* > $P-src.tar
+  echo "$(mf .source_archive.sha256)  $P-src.tar" | sha256sum -c -
+  \`\`\`
+
+  On macOS, \`shasum -a 256 -c -\`. The tar holds the upstream source and the office core's translations, every third-party tarball the office core used, and this repository at $tag. \`BUILDING.md\` inside says how to rebuild the image.
 - \`$P-linux-amd64.sbom.spdx.json\`, \`$P-linux-arm64.sbom.spdx.json\`: a software bill of materials for each platform.
 - \`$P-linux-amd64.components.json\`, \`$P-linux-arm64.components.json\`: the components built from source, which a package scanner misses.
 - \`$P-linux-amd64.THIRD-PARTY-NOTICES.txt\`, \`$P-linux-arm64.THIRD-PARTY-NOTICES.txt\`: licences and notices of what each image contains.
 - \`$P-MPL-2.0.txt\`, \`$P-NOTICE.md\`: the licence of this distribution and its notice.
 - \`$P-release-manifest.json\` and \`$P-linux-*.manifest.json\`: what was built, from which sources, on which builder, and the results of its checks.
-- \`$P-revisions.json\`: the source tag and commit, the upstream revision, the lock, and every image digest.
-- \`SHA256SUMS\`: checksums of every file above.
+- \`$P-revisions.json\`: the source tag and commit, the upstream revision, the lock, every image digest, and the source archive's parts.
+- \`SHA256SUMS\`: checksums of every file above, each part of the source archive included (\`sha256sum -c SHA256SUMS\`).
 
 Before publication, against Superit Drive's WOPI checks and the automated licence and asset checks:
 
@@ -664,11 +740,12 @@ EOF
 step_download_check() {
   log "10. the release, downloaded without credentials"
   if [ "$DRY_RUN" = 1 ]; then
-    echo "  then read release $tag from the GitHub API and download every file of it, sending no credentials, and compare each with the staged file"
+    echo "  then read release $tag from the GitHub API and download every file of it, sending no credentials, compare each with the staged file,"
+    echo "  and check that the downloaded parts of the source archive join into the tar the release manifest names"
     return 0
   fi
   vfailed=0
-  local code n
+  local code n joined=1 hasher
   code="$(http_get "https://api.github.com/repos/$GITHUB_REPO/releases/tags/$tag" "$scratch/rel.json" 'Accept: application/vnd.github+json')"
   RELEASE_URL=""
   if [ "$code" = 200 ] && [ "$(jq -r .draft "$scratch/rel.json")" = false ]; then
@@ -676,15 +753,29 @@ step_download_check() {
     pass "release $tag is public: $RELEASE_URL"
     [ "$(jq -r '[.assets[].name] | sort | join(" ")' "$scratch/rel.json")" = "$(all_assets | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')" ] ||
       fail "release $tag lists other files than the staged ones"
+    # The parts, as downloaded, are joined into a digest as a recipient joins them, without a second copy on disk.
+    mkfifo "$scratch/joined"
+    sha256_stdin <"$scratch/joined" >"$scratch/joined.sha" &
+    hasher=$!
+    exec 3>"$scratch/joined"
     for n in $(all_assets); do
       code="$(http_get "https://github.com/$GITHUB_REPO/releases/download/$tag/$n" "$scratch/download")"
       if [ "$code" = 200 ] && [ "$(sha256_of "$scratch/download")" = "$(sha256_of "$assets/$n")" ]; then
         pass "download $n"
       else
         fail "download $n: HTTP $code, or not the staged file"
+        case "$n" in "$P-src.tar.part"*) joined=0 ;; esac
       fi
+      case "$n" in "$P-src.tar.part"*) [ ! -f "$scratch/download" ] || cat "$scratch/download" >&3 ;; esac
       rm -f "$scratch/download"
     done
+    exec 3>&-
+    wait "$hasher"
+    if [ "$joined" = 1 ] && [ "$(cat "$scratch/joined.sha")" = "$(mf .source_archive.sha256)" ]; then
+      pass "the downloaded parts join into $P-src.tar, sha256 $(mf .source_archive.sha256), as the release manifest names"
+    else
+      fail "the downloaded parts do not join into $P-src.tar of the release manifest"
+    fi
   else
     fail "release $tag is not public (HTTP $code)"
   fi
