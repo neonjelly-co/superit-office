@@ -2,25 +2,26 @@
 
 Superit Office is a self-hosted editor for documents, spreadsheets and presentations in a browser. It runs as a separate service alongside a WOPI host such as Superit Drive. The host owns the files and decides who can read or change them.
 
-**Status** · **Do not deploy 0.1.0.** Released on 18 December 2026, it opens no document in a browser: the editor page its discovery advertises answers 404, on both platforms ([the defect](docs/evidence/editor-page.md)). 0.1.1 fixes it, and is the version to deploy once it is listed on the [releases page](https://github.com/neonjelly-co/superit-office/releases); until then there is none. Each version's WOPI calls are checked with Superit Drive; from 0.1.1 the checks also load the editor page and its scripts and stylesheets over HTTP. No version has been tested in a browser, and no AMD64 image has run as deployed ([below](#what-has-been-checked)).
+**Status** · **0.1.1 is released** (18 December 2026) for Linux AMD64 and ARM64, and is the version to deploy. **Do not deploy 0.1.0**, released earlier the same day: it opens no document in a browser, because the editor page its discovery advertises answers 404, on both platforms ([the defect](docs/evidence/editor-page.md)). 0.1.1 fixes it. Each version's WOPI calls are checked with Superit Drive; from 0.1.1 the checks also load the editor page and its scripts and stylesheets over HTTP. No version has been tested in a browser, and no AMD64 image has run as deployed ([below](#what-has-been-checked)).
 
-- [Releases](https://github.com/neonjelly-co/superit-office/releases): source, notices, SBOMs, checksums
+- [Release 0.1.1](https://github.com/neonjelly-co/superit-office/releases/tag/v0.1.1): source, notices, SBOMs, checksums. [All releases](https://github.com/neonjelly-co/superit-office/releases)
 - [Implementation tickets](https://github.com/neonjelly-co/superit-office/issues)
 - [Why we build from source](docs/adr/0001-build-from-source.md)
 - [Build, integration and release plan](docs/release.md)
 - [Licensing and attribution checklist](docs/compliance.md)
 - [Maintaining: prerequisites, layout, the source lock, updating upstream](docs/maintaining.md)
-- [Where 0.1.0 stands](docs/evidence/build-status.md), [how it was released](docs/evidence/release-0.1.0.md), [its editor page defect](docs/evidence/editor-page.md)
+- [Build status](docs/evidence/build-status.md), how [0.1.1](docs/evidence/release-0.1.1.md) and [0.1.0](docs/evidence/release-0.1.0.md) were released, [the editor page defect of 0.1.0](docs/evidence/editor-page.md)
 
 ## Running
 
-Use 0.1.1 or later, once it is on the releases page. Never 0.1.0.
+Use 0.1.1. Never 0.1.0.
 
 ```sh
 docker pull ghcr.io/neonjelly-co/superit-office:0.1.1
+docker pull ghcr.io/neonjelly-co/superit-office@sha256:f29c3d689d2e436d4092f56d9d7e214c59a6f0ccc87f44b892929b460939ac6a
 ```
 
-Each version's tag is one image index for `linux/amd64` and `linux/arm64`, public, no login needed. Its release notes give the index digest, to pull by. Tags are never moved, and there is no `latest`.
+The tag is one image index for `linux/amd64` (`sha256:fc83244c…`) and `linux/arm64` (`sha256:a3e9c6d4…`), public, no login needed. Each version's release notes give its index digest, to pull by. Tags are never moved, and there is no `latest`.
 
 A minimal start, on port 9980:
 
@@ -52,7 +53,7 @@ Behind a proxy that terminates TLS, set `server_name` to the public host name an
 
 Each version's candidates pass these checks before it is published.
 
-- **WOPI with Superit Drive** ([wopi-checks.md](docs/evidence/wopi-checks.md)): discovery, loading a file (CheckFileInfo, GetFile), an edit and save (PutFile) that the Drive reads back, and no editor token for a member without access. The ARM64 image must pass as deployed, natively, with the document processes' seccomp lockdown in force.
+- **WOPI with Superit Drive** ([wopi-checks.md](docs/evidence/wopi-checks.md)): discovery, loading a file (CheckFileInfo, GetFile), an edit and save (PutFile) that the Drive reads back, and no editor token for a member without access. The ARM64 image must pass as deployed, natively, with the document processes' seccomp lockdown in force. 0.1.1's published ARM64 image passed them again after publication ([release-0.1.1.md](docs/evidence/release-0.1.1.md)).
 - **The editor page, over HTTP**, since 0.1.1: the server's version hash, the editor page each editor URL in discovery leads to, posted the access token as the Drive's page posts it, and the scripts, stylesheets and icon the page names. 0.1.0 passed every other check and fails this one ([editor-page.md](docs/evidence/editor-page.md)).
 - **AMD64 only under emulation.** The AMD64 images are built and checked on Apple silicon under Rosetta, which refuses seccomp filters, so their checks pass only with `--o:security.seccomp=false`. None has run as deployed on an AMD64 host with seccomp on ([#10](https://github.com/neonjelly-co/superit-office/issues/10)).
 - **No browser.** No version has been tested in a browser, and there is no browser suite. The page check fetches over HTTP and runs none of the page's scripts. Rendering, collaborative editing, and saving and reopening from a browser are untested.
@@ -62,11 +63,11 @@ Each version's candidates pass these checks before it is published.
 
 Each [release](https://github.com/neonjelly-co/superit-office/releases) carries:
 
-- the complete source as one tar in parts of up to 1 GiB, `superit-office-<version>-src.tar.part001` onwards (five for 0.1.0): the upstream source and the office core's translations, every third-party tarball the core used, and this repository at `v<version>`. `BUILDING.md` inside says how to rebuild the image.
+- the complete source as one tar in parts of up to 1 GiB, `superit-office-<version>-src.tar.part001` onwards (five for 0.1.1, and for 0.1.0): the upstream source and the office core's translations, every third-party tarball the core used, and this repository at `v<version>`. `BUILDING.md` inside says how to rebuild the image.
 - per platform, an SPDX SBOM, the components built from source, the third-party notices and a manifest of what was built and checked
 - the release manifest, the revisions file with every source revision and image digest, this distribution's licence (MPL-2.0) and [notice](licenses/NOTICE.md), and `SHA256SUMS` of every file
 
-To get the source of a version, download its parts, join them and check the tar against the digest its release notes give (for 0.1.0, `4ee9295daaf6f28ae74184e4a334685cb1b10bf10d39cc4ae6f495a0187796fa`):
+To get the source of 0.1.1, download its parts, join them and check the tar against the digest its release notes give:
 
 ```sh
 v=0.1.1
@@ -75,10 +76,10 @@ curl -fLO "$base/SHA256SUMS"
 for f in $(grep -o "superit-office-$v-src.tar.part[0-9]*" SHA256SUMS); do curl -fLO "$base/$f"; done
 sha256sum -c --ignore-missing SHA256SUMS
 cat superit-office-$v-src.tar.part* > superit-office-$v-src.tar
-echo "<digest from the release notes>  superit-office-$v-src.tar" | sha256sum -c -
+echo "6dcbc1b99009c2d6718a51ea07a48b8ac278e32a8399a0f1ec1ff2728e748766  superit-office-$v-src.tar" | sha256sum -c -
 ```
 
-Where there is no `sha256sum`, `shasum -a 256` takes the same arguments. The image carries the licence and notice in `/usr/share/doc/superit-office/`, and the editor's legal page links to the release of its version. What the image ships, leaves out or keeps, and why: [compliance.md](docs/compliance.md), [compliance-exceptions.md](docs/compliance-exceptions.md).
+For another version, set `v` and take the digest from its release notes (for 0.1.0, `4ee9295daaf6f28ae74184e4a334685cb1b10bf10d39cc4ae6f495a0187796fa`). Where there is no `sha256sum`, `shasum -a 256` takes the same arguments. The image carries the licence and notice in `/usr/share/doc/superit-office/`, and the editor's legal page links to the release of its version. What the image ships, leaves out or keeps, and why: [compliance.md](docs/compliance.md), [compliance-exceptions.md](docs/compliance-exceptions.md).
 
 ## Building locally
 
