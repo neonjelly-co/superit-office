@@ -138,13 +138,28 @@ WORKDIR /build/online
 # languages from there to generate src/unocommands.js and its l10n maps, which the release tree does not ship; without
 # the engine there it skips them. The engine stays where it was built, because its configuration names that path.
 RUN ln -s /build/engine /build/online/engine
+# The server's version hash. The browser client is served under /browser/<hash>/ and discovery's editor URLs name it,
+# but the file server maps only a hexadecimal <hash> to browser/dist (wsd/FileServer.cpp, getRequestPathname) and
+# answers anything else with 404. configure takes the hash from dist_git_hash, which upstream's release source carries
+# (Makefile.am, dist-hook: `git log -1 --format=%h --abbrev=10`), or from git, and with neither falls back to the
+# version string, 26.04.6.2. This tree is a git archive without either, so in 0.1.0 every editor URL answered 404
+# (docs/evidence/editor-page.md). dist_git_hash is written here from the locked revision, which scripts/build.sh passes
+# from sources.lock.json: the commit's first ten hex digits, as the reference image reports them, with or without a
+# git checkout (a build from the source archive has none). Declared here, not with the stage's other arguments: every
+# step after an ARG is built again when its value changes, and the engine tree above must stay cached.
+ARG ONLINE_REVISION
+RUN echo "$ONLINE_REVISION" | grep -Eqx '[0-9a-f]{40}' \
+ && printf '%.10s\n' "$ONLINE_REVISION" >dist_git_hash
 # --disable-branding keeps upstream's CODE and Collabora Online themes out of browser/dist. ONLINE_CONFIGURE adds the
-# Superit identity (see scripts/build.sh); for the unbranded candidate it is empty.
+# Superit identity (see scripts/build.sh); for the unbranded candidate it is empty. The build stops unless configure
+# took the hash above.
 RUN ./autogen.sh \
  && eval ./configure --prefix=/usr --sysconfdir=/etc --localstatedir=/var \
       --disable-tests --disable-werror --disable-branding \
       --with-lo-builddir=/build/engine --with-lokit-path=/build/engine/include --with-lo-path=/opt/collaboraoffice \
-      ${ONLINE_CONFIGURE}
+      ${ONLINE_CONFIGURE} \
+ && grep -Fqx "#define COOLWSD_VERSION_HASH \"$(cat dist_git_hash)\"" config_version.h \
+ && echo "version hash: $(cat dist_git_hash)"
 RUN make -j"${SIO_JOBS:-$(nproc)}"
 COPY --chown=builder licenses/ /build/licenses/
 # The legal page and the licence texts it links to are served by this server under /browser/<version>/legal/, so they
