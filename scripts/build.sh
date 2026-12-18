@@ -51,9 +51,17 @@ started=$(date +%s)
 mkdir -p "$WORK/logs"
 
 # --- What this build runs on and from, for the candidate record (make manifest reads it) ----------------------
-commit="$(git -C "$ROOT" rev-parse HEAD)"
-dirty=false
-[ -z "$(git -C "$ROOT" status --porcelain)" ] || dirty=true
+# A build from the source archive (its BUILDING.md) runs in distribution/, a git archive with no checkout. Its record
+# names no commit, rather than the commit of some repository around it, and make manifest refuses it.
+commit=none
+dirty=unknown
+if prefix="$(git -C "$ROOT" rev-parse --show-prefix 2>/dev/null)" && [ -z "$prefix" ]; then
+  commit="$(git -C "$ROOT" rev-parse HEAD)"
+  dirty=false
+  [ -z "$(git -C "$ROOT" status --porcelain)" ] || dirty=true
+else
+  warn "$ROOT is not a git checkout (a build from the source archive?): the candidate record names no commit"
+fi
 host_platform="linux/$(docker version --format '{{.Server.Arch}}')"
 execution=emulated
 [ "$host_platform" != "$PLATFORM" ] || execution=native
