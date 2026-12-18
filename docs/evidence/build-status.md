@@ -9,9 +9,9 @@
 | #4 | WOPI checks with Superit Drive | **ARM64 passes as deployed**, natively, all 15 checks. AMD64 passes only under Rosetta with the kit's seccomp lockdown made non-fatal; the maintainer accepts that for 0.1.0 and defers the check as deployed to the first Superit-hosted AMD64 machine (`wopi-checks.md`) |
 | #5 | Branding, external requests | **Inspected in the built images** (`branding.md`). Title, favicon, loading screen, header, About dialog and legal page are Superit's. The inspection found upstream's logo and name in the backstage header, which `make compliance` missed; fixed (patch `0002`, `branding.css`) and the check extended. No request to another host by default. WOPI checks repeated on both platforms |
 | #6 | Source archive, notices, licence checks | **Run on the branded AMD64 candidate**: `make sources` wrote the archive (4.65 GB), SBOM, notices, manifest and checksums; `make compliance` passed. The fixture test now asserts each failing check by name. Licence of the core's translations open for legal review (`../compliance-exceptions.md`) |
-| #7 | AMD64 and ARM64 candidates | **Both built**, AMD64 first under Rosetta, ARM64 second natively, from the same locked sources; both platforms' engines used the same 121 third-party tarballs. Builder versions, emulation, memory and disk below. The final run of `make candidate`, `make manifest` and the release dry run from one clean commit is reported with the change, not recorded here, because recording it would change the commit |
-| #8 | Publish 0.1.0 | **Tooling implemented, nothing published.** `make release VERSION=0.1.0` and its dry run are tested against stand-ins for Docker, GitHub and the registry (`test/release/run.sh`). The dry run refuses until the release commit is on `origin/main`. The first dry run passed every check, then refused the source archive compressed with xz: 2.56 GB, over GitHub's 2 GiB per file. The release now carries the tar itself in parts of 1 GiB (`../release.md`) |
-| #9 | Switch Drive and deployments | Not started: needs the published image |
+| #7 | AMD64 and ARM64 candidates | **Both built**, AMD64 first under Rosetta, ARM64 second natively, from the same locked sources; both platforms' engines used the same 121 third-party tarballs. Builder versions, emulation, memory and disk below. Built again at the release commit `c405cf4` from the engine cache, with the same image IDs, checked, and tied together by `make manifest` (`release-0.1.0.md`) |
+| #8 | Publish 0.1.0 | **Published** 18 December from `c405cf4`: tag `v0.1.0`, image index `sha256:1cadae6a…` for both platforms, 18 release files, the package public. `make release` ran in two passes: the first stopped, as designed, at the anonymous pull check, because a package's first push makes it private. Everything was then checked without credentials (`release-0.1.0.md`). Earlier, the first dry run had refused the source archive compressed with xz (2.56 GB, over GitHub's 2 GiB per file), so the release carries the tar itself in parts of 1 GiB (`../release.md`). Open: AMD64 as deployed (#10), legal review before commercial rollout |
+| #9 | Switch Drive and deployments | Not started. The published image it needs is out |
 
 ## Second compile: the core in 44 languages, and the branded AMD64 candidate
 
@@ -136,14 +136,7 @@ The engine tree layer came from cache; the online stage ran again (configure 107
 | `caffeinate -s make build VERSION=0.1.0 SIO_JOBS=8`, with patch `0002` | AMD64 image `sha256:d82a06df…`, engine from cache. 16,812 s: the Mac was closed on battery at 10:27 local, where `caffeinate -s` does not hold, and the build ran only in maintenance wakes (loading the engine context 12,499 s, online configure 3,959 s; both take about two minutes awake) |
 | `make release VERSION=0.1.0 DRY_RUN=1 SIO_ACCEPT_EMULATED_WOPI=linux/amd64`, 18 December, at `78eca91` | Every check passed. Step 1 compressed the 4,433 MiB source tar with xz (preset 6, one thread) for 32 minutes, to 2,559,120,644 bytes, and refused it: over GitHub's 2 GiB per release file. Nothing published. `xz -T0` takes 196 s and gives 2,577,414,580 bytes, also over. The release now cuts the tar into parts (`../release.md`) |
 | `test/release/run.sh`, `test/compliance/run.sh` | Pass, after each change above |
+| Both candidates built, checked and tied together by `make manifest` at `c405cf4`, 18 December | Same image IDs, engines from cache. AMD64 WOPI `pass-with-override`, ARM64 pass as deployed, compliance 14 of 14 on each (`release-0.1.0.md`) |
+| `make release VERSION=0.1.0` with `SIO_ACCEPT_EMULATED_WOPI=linux/amd64`, 18 December, at `c405cf4` | First pass: steps 1 to 5, then exit 4 at step 6, the new package being private. After it was made public, the second pass resumed and published (`release-0.1.0.md`) |
 
-Next, from one clean commit (the results go with the change, see #7 above):
-
-```
-make candidate VERSION=0.1.0 SIO_JOBS=8 OFFICE_EXTRA_PARAMS=--o:security.seccomp=false   # AMD64, under Rosetta
-make candidate PLATFORM=linux/arm64 VERSION=0.1.0 SIO_JOBS=6                             # ARM64, as deployed
-make manifest VERSION=0.1.0 SIO_ACCEPT_EMULATED_WOPI=linux/amd64
-make release VERSION=0.1.0 DRY_RUN=1 SIO_ACCEPT_EMULATED_WOPI=linux/amd64
-```
-
-Then the AMD64 WOPI checks as deployed on the first Superit-hosted AMD64 machine (open, accepted for 0.1.0).
+Next: the AMD64 WOPI checks as deployed on the first Superit-hosted AMD64 machine (#10, accepted as open for 0.1.0), and Drive and the deployments on the published image (#9).

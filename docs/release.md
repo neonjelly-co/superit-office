@@ -1,6 +1,6 @@
 # First release plan
 
-These are the interfaces and acceptance criteria for 0.1.0. Every command below is implemented. None has run against a real candidate yet: [build-status.md](evidence/build-status.md) says where 0.1.0 stands. `test/release/run.sh` exercises `make manifest` and `make release` against generated candidates and stand-ins for Docker, GitHub and the registry.
+These are the interfaces and acceptance criteria for 0.1.0. Every command below is implemented, and 0.1.0 was released with them on 18 December 2026: [release-0.1.0.md](evidence/release-0.1.0.md) records the publication, [build-status.md](evidence/build-status.md) the builds and checks before it. `test/release/run.sh` exercises `make manifest` and `make release` against generated candidates and stand-ins for Docker, GitHub and the registry.
 
 ## Local workflow
 
@@ -115,6 +115,8 @@ Then it writes `dist/0.1.0/release/record.json` with the index digest and the re
 
 The large uploads go to a draft first, so a failed upload leaves nothing public. Every file is attached before the release is published, which also suits GitHub's immutable releases. The tag and the release come last, after anyone can pull the image, so no release page points at an image that cannot be pulled.
 
+A draft has no tag until it is published. For 0.1.0, `gh release create` gave the draft's address as `…/releases/tag/untagged-…`, and `gh release upload v0.1.0` and `gh release view v0.1.0` found it by the name `v0.1.0` all the same, also when the second pass resumed. gh lists each uploaded file's SHA-256, which the resume compares.
+
 The release files are named `superit-office-0.1.0-src.tar.part001`, `.part002` and so on, `superit-office-0.1.0-<platform>.{sbom.spdx.json,components.json,THIRD-PARTY-NOTICES.txt,manifest.json}`, `superit-office-0.1.0-release-manifest.json`, `superit-office-0.1.0-MPL-2.0.txt`, `superit-office-0.1.0-NOTICE.md`, `superit-office-0.1.0-revisions.json` and `SHA256SUMS`. The revisions file holds the source tag and commit, the upstream tag and revision, the lock digest, the base image digests, the index digest, per platform the manifest and config digests and the candidate image ID, and the source archive's digest, size and parts. `SHA256SUMS` lists every release file, each part included.
 
 ### The source archive in parts
@@ -147,7 +149,7 @@ Each candidate is built for one platform and loaded into the local image store (
 
 The digests are stable:
 
-- With Docker's containerd image store, the default of current Docker Desktop, an image ID is the image's manifest digest, and a push keeps it. The platform manifest in the registry has the digest of the image that was checked. With the classic store the ID is the image's config digest, and the pushed manifest's config has it. After each push `make release` checks one or the other. Failing both, the pushed image must have the candidate's layers, creation time and labels, or the run stops.
+- With Docker's containerd image store, the default of current Docker Desktop, an image ID is the image's manifest digest, and a push keeps it. The platform manifest in the registry has the digest of the image that was checked. With the classic store the ID is the image's config digest, and the pushed manifest's config has it. After each push `make release` checks one or the other. Failing both, the pushed image must have the candidate's layers, creation time and labels, or the run stops. For 0.1.0, built with the containerd store, `docker push` reported each local image ID as the pushed manifest's digest.
 - The index is made from those two digests and fixed annotations, with no timestamp. A later run finds it and checks that it holds exactly those two manifests.
 
 Considered and not chosen:
@@ -159,6 +161,8 @@ Considered and not chosen:
 ### A package's first push
 
 GitHub makes a package private when it is first pushed, and the API does not make it public with a normal token. `make release` therefore checks anonymous access at step 6, before the tag and the release. On the first release it stops there with exit 4 and prints the package's settings page. Check that the package says it is connected to `neonjelly-co/superit-office` (the images' source label does that), change its visibility to Public, and run `make release VERSION=0.1.0` again. It finds the images and continues. Later versions are pushed into the public package.
+
+0.1.0 went exactly this way: the first pass pushed both images and the index, found the package connected, got no anonymous pull token (HTTP 401) and stopped with exit 4. Once the package was public, the second pass found everything it had published, passed step 6 and completed ([release-0.1.0.md](evidence/release-0.1.0.md)).
 
 Whether ghcr.io answers "not found" for a tag in a package that does not exist yet depends on the login. When the registry will not say, `make release` asks the GitHub API for the package, which needs gh's `read:packages` scope (`gh auth refresh -s read:packages`). If neither answers, it refuses.
 
