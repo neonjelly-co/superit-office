@@ -115,12 +115,14 @@ EOF
 
 # The same settings the Superit deployment gives its Office container (aliasgroup1, server_name, extra_params),
 # except TLS: this local check speaks plain http, so ssl.termination is off and server_name is the published port.
+# No home_mode.enable: this build has no such setting (it exists only in builds with a welcome URL), and the
+# deployment does not pass it either.
 docker run -d --name "$run_id-office" --network "$net" --network-alias office --platform "$image_platform" \
   -p "127.0.0.1:$office_port:9980" \
   -e aliasgroup1=http://drive:8081 \
   -e "server_name=127.0.0.1:$office_port" \
   -e DONT_GEN_SSL_CERT=true \
-  -e "extra_params=--o:ssl.enable=false --o:net.frame_ancestors=http://127.0.0.1:$drive_port --o:admin_console.enable=false --o:home_mode.enable=false --o:logging.level=warning --o:num_prespawn_children=1${extra:+ $extra}" \
+  -e "extra_params=--o:ssl.enable=false --o:net.frame_ancestors=http://127.0.0.1:$drive_port --o:admin_console.enable=false --o:logging.level=warning --o:num_prespawn_children=1${extra:+ $extra}" \
   "$IMAGE" >/dev/null
 
 docker run -d --name "$run_id-drive" --network "$net" --network-alias drive \
