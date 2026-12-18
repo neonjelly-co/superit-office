@@ -81,6 +81,9 @@ jq --arg o "$(shasum -a 256 "$fx/.cache/sources/online-$rev.tar" | cut -d' ' -f1
   --arg t "$(shasum -a 256 "$fx/.cache/sources/translations-$trev.tar" | cut -d' ' -f1)" \
   '.sources.online.archive.sha256 = $o | .sources.translations.archive.sha256 = $t' \
   "$fx/sources.lock.json" >"$tmp/lock.json" && mv "$tmp/lock.json" "$fx/sources.lock.json"
+# The version's own paragraph for its release notes.
+mkdir -p "$fx/docs/release-notes"
+echo "Fixture note: what 0.1.0 fixes." >"$fx/docs/release-notes/0.1.0.md"
 git -C "$fx" init -q
 git -C "$fx" add -A
 git -C "$fx" commit -q -m "release test fixture"
@@ -397,6 +400,10 @@ grep -qF -- "\`superit-office-0.1.0-src.tar.part001\` to \`$(printf 'superit-off
   grep -qxF -- "  echo \"$tar_sha  superit-office-0.1.0-src.tar\" | sha256sum -c -" "$fx/dist/0.1.0/release/notes.md" ||
   { echo "FAIL: the release notes do not say how to join the parts"; cat "$fx/dist/0.1.0/release/notes.md"; exit 1; }
 echo "  ok   the release notes name the parts and how to join and check them"
+[ "$(sed -n 3p "$fx/dist/0.1.0/release/notes.md")" = "Fixture note: what 0.1.0 fixes." ] &&
+  [ "$(sed -n 4p "$fx/dist/0.1.0/release/notes.md")" = "" ] && [ "$(sed -n 5p "$fx/dist/0.1.0/release/notes.md")" = '```' ] ||
+  { echo "FAIL: the release notes do not carry docs/release-notes/0.1.0.md after their first paragraph"; cat "$fx/dist/0.1.0/release/notes.md"; exit 1; }
+echo "  ok   the release notes carry the version's own paragraph (docs/release-notes/0.1.0.md) after the first"
 
 section "a released version is never published again"
 expect 3 "is released already" release 0.1.0

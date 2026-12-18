@@ -578,7 +578,9 @@ step_revisions() {
 }
 
 write_notes() {
-  local a b checks parts count src_files
+  local a b checks parts count src_files note=""
+  # What this version fixes or changes, in its own words, when the commit has them (docs/release-notes/<version>.md).
+  [ ! -f "docs/release-notes/$version.md" ] || note="$(cat "docs/release-notes/$version.md")"$'\n\n'
   a="$(pvar digest linux/amd64)"
   b="$(pvar digest linux/arm64)"
   parts="$(source_parts)"
@@ -592,7 +594,7 @@ write_notes() {
   cat >"$rel/notes.md" <<EOF
 Superit Office $version, built from Collabora Online $(mf .upstream.tag) (revision $(mf .upstream.revision | cut -c1-10)) and its LibreOffice-based office core, from the sources in \`sources.lock.json\` at $tag.
 
-\`\`\`
+$note\`\`\`
 docker pull $IMAGE_REPO:$version
 docker pull $IMAGE_REPO@$INDEX_DIGEST
 \`\`\`
@@ -622,7 +624,7 @@ One image index for two platforms, with no \`latest\` tag:
 - \`$P-revisions.json\`: the source tag and commit, the upstream revision, the lock, every image digest, and the source archive's parts.
 - \`SHA256SUMS\`: checksums of every file above, each part of the source archive included (\`sha256sum -c SHA256SUMS\`).
 
-Before publication, against Superit Drive's WOPI checks and the automated licence and asset checks:
+Before publication, against Superit Drive's WOPI checks, which also load the editor page and the scripts and stylesheets it names over HTTP, and the automated licence and asset checks:
 
 $checks
 
