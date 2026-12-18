@@ -5,9 +5,10 @@
 # If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 source "$(dirname "$0")/lib.sh"
 
-# Observed needs of one platform's engine build (docs/evidence/build-status.md): the builder's storage grew by 67 GB,
-# and memory in Docker's VM peaked at 6.4 GiB with SIO_JOBS=8, about 0.7 GiB per compile job on top of 1 GiB.
-# Below these the check warns.
+# Observed needs of one platform's engine build (docs/evidence/build-status.md): the builder's storage grew by 60 to
+# 70 GB. Memory: AMD64 under Rosetta peaked at 6.4 GiB in Docker's VM with SIO_JOBS=8, but native ARM64 ran out of
+# memory with 8 jobs in 7.65 GiB (BuildKit itself was killed) and peaked at 7.0 GiB with 6: about 0.9 GiB per compile
+# job on top of 1.5 GiB for BuildKit and Docker. Below these the check warns.
 MIN_DOCKER_DISK_GIB="${MIN_DOCKER_DISK_GIB:-80}"
 MIN_HOST_DISK_GIB="${MIN_HOST_DISK_GIB:-20}"
 
@@ -77,9 +78,9 @@ mem_gib=$((mem_bytes / 1024 / 1024 / 1024))
 cpus="$(docker info --format '{{.NCPU}}')"
 echo "  memory  ${mem_gib} GiB, ${cpus} CPUs available to containers"
 jobs="${SIO_JOBS:-$cpus}"
-need_mem_gib=$(((10 + 7 * jobs + 9) / 10))
+need_mem_gib=$(((15 + 9 * jobs + 9) / 10))
 [ "$mem_bytes" -ge $((need_mem_gib * 1024 * 1024 * 1024 - 512 * 1024 * 1024)) ] ||
-  warn "$jobs compile jobs need about $need_mem_gib GiB: the engine build may run out of memory; set SIO_JOBS=$(((mem_gib * 10 - 10) / 7)) or lower"
+  warn "$jobs compile jobs need about $need_mem_gib GiB: the engine build may run out of memory; set SIO_JOBS=$(((mem_gib * 10 - 15) / 9)) or lower"
 
 # Free space where Docker keeps images and build cache, measured from inside a container (Docker Desktop's VM).
 # On a Mac that figure is not the limit: Docker Desktop's disk is a sparse file on the Mac's own disk, and the VM sees
