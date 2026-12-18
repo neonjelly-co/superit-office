@@ -2,7 +2,7 @@
 
 18 December 2026. A defect of the released 0.1.0, how it was found, its cause, and the fix in 0.1.1. Times are UTC.
 
-**0.1.0 must not be deployed.** No browser can open a document in it, on either platform. Its tag, images and release files stay as published: a version is never republished or moved, and the fix is the next patch version (`../release.md`, Recovery).
+**0.1.0 must not be deployed.** No browser can open a document in it, on either platform. Its tag, images and release files stay as published: a version is never republished or moved, and the fix is the next patch version (`../release.md`, Recovery). That is 0.1.1, released the same day (`release-0.1.1.md`). 0.1.0's release notes now open with a warning to use it.
 
 ## The defect
 
@@ -66,4 +66,4 @@ These checks do not stop the WOPI checks after them, so a run shows both. It is 
 
 The page check run on its own against 0.1.0 at `/browser/dist/cool.html?WOPISrc=…` passed the page and failed the assets: the page names them all under `/browser/26.04.6.2/`, and the five the check reports (`images/favicon.svg`, `bundle.css`, `branding.css`, `global.js`, `templates/templates.js`) each answered 404, as did `bundle.js` fetched by hand.
 
-The 0.1.1 candidates' runs are recorded with that release.
+At the release commit `21f348b` both 0.1.1 candidates passed all 18 checks, with the page and its 7 assets served as in the run at 14:33: ARM64 as deployed, the same image `a3e9c6d4…`, and AMD64 under Rosetta with `--o:security.seccomp=false`. Both engines came from the cache. After publication the published ARM64 image passed them again, as deployed (`release-0.1.1.md`).

@@ -1,6 +1,6 @@
 # 0.1.0 release
 
-> **Defect, found after publication: 0.1.0 must not be deployed.** The editor URLs its discovery advertises (`/browser/26.04.6.2/cool.html`) answer 404 on both platforms, so no browser can open a document. Every check below passed, because none of them fetched the editor page. Cause, how it was found, and the fix in 0.1.1: [editor-page.md](editor-page.md). The rest of this record is as written at publication.
+> **Defect, found after publication: 0.1.0 must not be deployed.** The editor URLs its discovery advertises (`/browser/26.04.6.2/cool.html`) answer 404 on both platforms, so no browser can open a document. Every check below passed, because none of them fetched the editor page. Cause, how it was found, and the fix in 0.1.1: [editor-page.md](editor-page.md). 0.1.1 was released the same day: [release-0.1.1.md](release-0.1.1.md). The rest of this record is as written at publication.
 
 18 December 2026. Issue #8. What was published, the candidates it was published from, the two passes of `make release`, and what was checked without credentials. Times are UTC.
 
