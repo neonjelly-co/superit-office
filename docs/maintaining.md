@@ -29,7 +29,7 @@ The disk and memory figures were observed in the first AMD64 build, under Rosett
 | `build/Dockerfile` | The toolchain, engine, server and runtime stages |
 | `scripts/` | What the make targets run |
 | `test/` | The WOPI check, the compliance check fixtures, and the release tooling tests |
-| `docs/` | Decisions, plans and the evidence records of builds and checks |
+| `docs/` | Decisions, plans, the evidence records of builds and checks, and in `release-notes/` what a version's release notes add (`release.md`) |
 | `.cache/` (ignored) | Verified downloads, the git cache, engine artifacts per platform and key |
 | `.work/` (ignored) | Prepared trees, build logs, candidate records, test records |
 | `dist/` (ignored) | Per version: source archives and evidence from `make sources`, `release-manifest.json` from `make manifest`, and `release/` from `make release` (the staged files, the journal, `record.json`) |
@@ -44,7 +44,7 @@ Secrets never go into the repository. The registry login for `make release` stay
 2. `make fetch`: download and verify the online and translations archives, the Node.js tarball and the base image manifest for `PLATFORM`.
 3. `make prepare`: unpack, put the translations at `engine/translations`, apply `patches/`, split the engine and online build contexts, compute the engine cache key.
 4. `make build`: build the engine if no artifact exists for its key, then the server, client and image. The image is loaded into the local image store as `superit-office:candidate-<rev>-<platform>`. `BRANDING=none` builds the unbranded candidate.
-5. `make test`: the WOPI checks against that image (`IMAGE=` checks another, such as the CODE baseline).
+5. `make test`: the WOPI checks against that image, and that its editor page and the page's scripts and stylesheets are served (`IMAGE=` checks another, such as the CODE baseline).
 6. `make sources`: source archive, SBOM, notices and manifest in `dist/`.
 7. `make compliance`: licence, asset and evidence checks on the image and `dist/`.
 8. `make manifest`: ties the Linux AMD64 and ARM64 candidates of one version into `dist/<version>/release-manifest.json`, or refuses. Never pushes.
@@ -130,7 +130,7 @@ This is manual. No job does it.
 3. Update `upstream.*`, `sources.online.ref`, `revision`, `tree` (`git rev-parse <rev>^{tree}`), `archive.sha256` (`git archive --format=tar --prefix=online/ <rev> | sha256sum`), `sources.engine.tree` (`git rev-parse <rev>:engine`) and `externals.list_sha256` (`sha256sum engine/download.lst`). Update `sources.translations` the same way, with `--prefix=translations/`.
 4. For a new base image or Node.js, take digests from `docker buildx imagetools inspect --raw` and from Node's `SHASUMS256.txt`. Move `apt.snapshot` to a date after the base image.
 5. `make prepare`. A patch that no longer applies stops it. Refresh the patch: apply it by hand in `.work/src/online`, then `git diff` into `patches/`. Keep each patch small, with its description and licence at the top.
-6. Read upstream's changes to `coolwsd.xml.in` and `configure.ac` for new external services, update checks or branding switches. Write down what you found in `docs/evidence/<version>/`.
+6. Read upstream's changes to `coolwsd.xml.in` and `configure.ac` for new external services, update checks or branding switches. Write down what you found in `docs/evidence/<version>/`. configure must still take the server's version hash from `dist_git_hash`, which the online stage writes from the lock; the build stops if it does not, because the editor is served under that hash (`docs/evidence/editor-page.md`).
 7. Build, test, check compliance, and record the evidence for the new pair before releasing it.
 
 ## Recording evidence

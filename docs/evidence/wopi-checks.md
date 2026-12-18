@@ -14,15 +14,23 @@ Issue #4. What `make test` checks, what it does not, and the runs so far.
 
    `test/wopi_check.py` then:
    - reads the candidate's discovery and requires `edit` for `docx xlsx pptx odt ods odp csv`
+   - requires a hexadecimal `productVersionHash` (`/hosting/capabilities`): the file server serves the editor under `/browser/<hash>/` only then (`editor-page.md`)
    - waits until the Drive has read that discovery
    - uploads a disposable blank document as a member, and opens it through the Drive's `/office` endpoint
    - checks that the WOPISrc names the private address
+   - loads the editor page as a browser's first request does: posts the access token to the editor URL the Drive made from discovery, as the Drive's page makes the browser do, and to any other editor URL discovery advertises for these kinds of file. Each must answer 200 with an HTML page that carries the token. Then it fetches every script, stylesheet and icon the page names: each must answer 200 with its type, and `bundle.js` and `bundle.css` must weigh at least 1,000,000 and 100,000 bytes. A failure here does not stop the checks below; the run fails either way
    - speaks the editor's websocket protocol: load (CheckFileInfo, GetFile), type a random marker, save (PutFile)
    - downloads the file through the Drive and requires the marker in `word/document.xml`
    - checks that a member without access gets no editor token
    - checks that the Drive publishes 8080 only, never the WOPI listener
 
-The run's record goes to `.work/test/<run>/`: `summary.json` (candidate image ID and platform, Drive digest and checkout, result), `wopi-check.json`, `discovery.xml`, and both containers' logs with `access_token` values redacted. The check never prints tokens or the header secret. The only document content is the generated marker.
+The run's record goes to `.work/test/<run>/`: `summary.json` (candidate image ID and platform, Drive digest and checkout, result), `wopi-check.json`, `discovery.xml`, and both containers' logs with `access_token` values redacted. The check never prints tokens or the header secret, and never records the editor page, which carries the token. The only document content is the generated marker.
+
+The page checks were added for 0.1.1, after 0.1.0 had passed every other check here with an editor page that answered 404 (`editor-page.md`). Runs before 18 December 2026, 14:16, had 15 checks; a passing run now has 18.
+
+### Options
+
+The candidate gets the options of the deployment's Office container. The deployment no longer passes `--o:home_mode.enable=false`, and from 18 December 2026 neither does the harness: this build has no such setting (configure adds it only to builds with a welcome URL, and this one has none), so it changed nothing. The runs before that passed it.
 
 ### Selecting the local candidate
 
@@ -45,7 +53,7 @@ The ARM64 run is the one check as deployed: native, `security.seccomp` at its de
 
 ## Coverage gaps (reported, not filled, as #4 asks)
 
-- **No browser.** Rendering, the interface, collaborative editing between two people, and a browser save and reopen are not tested. The websocket client stands in for the browser's protocol only.
+- **No browser.** Rendering, the interface, collaborative editing between two people, and a browser save and reopen are not tested. The websocket client stands in for the browser's protocol only. The page checks fetch the editor page and the scripts, stylesheets and icon it names over HTTP, and check status, type and size. That is an HTTP check, not a browser suite: nothing runs the page's scripts, so whether the editor renders and edits in a browser stays untested, as do the requests the client makes once its scripts run (translations, images, fonts).
 - **TLS termination differs.** Production runs `ssl.termination=true` behind Caddy with an `https` `server_name`. The check runs plain http. The WOPI calls themselves are identical.
 - **Only `.docx` is round-tripped.** The other six kinds are checked through discovery only.
 - **Conflict handling against a real editor** (`1010` when the storage changed meanwhile) is covered only by the Drive's in-process test, not with the candidate.
@@ -67,5 +75,8 @@ The ARM64 run is the one check as deployed: native, `security.seccomp` at its de
 | 2026-12-18 09:22 | `superit-office:candidate-38e5d6ebeb-linux-amd64`, image `sha256:d82a06dfb8fd…` (branded, with the backstage fix) | linux/amd64, under Rosetta | same | `DRIVE_DIR=<drive checkout> OFFICE_EXTRA_PARAMS=--o:security.seccomp=false make test VERSION=0.1.0` | **pass**, all 15 checks; reads back 5463 bytes |
 | 2026-12-18 13:01 | the same image, built again at the release commit `c405cf4` (`release-0.1.0.md`) | linux/amd64, under Rosetta | same | `OFFICE_EXTRA_PARAMS=--o:security.seccomp=false`, for the release | **pass**, all 15 checks; reads back 5461 bytes. Released as `pass-with-override` |
 | 2026-12-18 13:07 | `superit-office:candidate-38e5d6ebeb-linux-arm64`, image `sha256:1f008f2e5808…`, built again at `c405cf4` | linux/arm64, **native, as deployed** | same | nothing added, for the release | **pass**, all 15 checks; reads back 5465 bytes. Released as a pass as deployed |
+| 2026-12-18 14:16 | `ghcr.io/neonjelly-co/superit-office:0.1.0-linux-arm64`, image `sha256:1f008f2e5808…`, the published 0.1.0 (`editor-page.md`) | linux/arm64, **native, as deployed** | same | `IMAGE=<image> PLATFORM=linux/arm64 DRIVE_DIR=<drive checkout> make test`, with the page checks | **fail**, exit 1: `productVersionHash` `26.04.6.2` is not hexadecimal, and the editor page `/browser/26.04.6.2/cool.html` answers 404. The 15 checks `make test` had before pass |
+| 2026-12-18 14:17 | `collabora/code:26.04.6.2.1` (the baseline), recorded as image `sha256:a2f5d4e88add…`, its repository digest, by today's containerd image store | linux/arm64, native | same | `IMAGE=collabora/code:26.04.6.2.1 PLATFORM=linux/arm64 make test`, with the page checks | **pass**, all 18 checks: hash `38e5d6ebeb`, the page and its 6 assets served |
+| 2026-12-18 14:33 | `superit-office:candidate-38e5d6ebeb-linux-arm64`, image `sha256:a3e9c6d45da0…`: the editor page fix, built as 0.1.1 at `6f86dea` | linux/arm64, **native, as deployed** | same | `DRIVE_DIR=<drive checkout> make test PLATFORM=linux/arm64` | **pass**, all 18 checks, nothing added: hash `38e5d6ebeb`, the page and its 7 assets served; reads back 5464 bytes |
 
 The baseline run proves the harness and the host contract before any change to the product. The unbranded candidate has to pass the same command before branding is accepted (#4), and the branded one again afterwards (#5).
